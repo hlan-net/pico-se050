@@ -1,0 +1,155 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * A model of the SE050's end of T=1 over I2C, for tests on the development
+ * machine. It answers through i2c_bus.h as the transport expects the chip
+ * to (se050_t1.c, items A to L), from the same sources, so it shows that
+ * the transport does what it intends, not that the intention matches the
+ * chip. It is written separately from se050_t1.c and shares only
+ * se050_t1_crc, which the tests check against fixed values first.
+ *
+ * It knows SELECT of the IoT applet, GetVersion, GetRandom,
+ * ReadECCurveList, GetFreeMemory, ReadIDList, CheckObjectExists and
+ * ReadAttributes, with a list of objects the test sets, and answers 6D00
+ * to anything else (and counts it, in unknown_apdus and as forbidden).
+ * Faults are switched on by the test. What the chip answers where the
+ * sources say nothing (ReadAttributes of an object that is not there) is
+ * this model's choice and marked so in fake_se050.c.
+ *
+ * It also keeps the rule about what may be sent to the real chip
+ * (se050_apdu.h): every block written to it, acknowledged or not, is
+ * compared with the list of blocks that are allowed, and one that is not
+ * on it is counted in `forbidden`. The tests fail if that is ever not 0.
+ * A register transfer (read_reg, write_reg) is counted too, whatever it
+ * carries: the transport has no use for one.
+ * Allowed: the S requests RESYNCH, GET ATR and interface soft reset with no
+ * information field; the answer to a waiting time extension with one byte;
+ * R-blocks with no information field; I-blocks without the M bit that carry
+ * exactly one of: SELECT of the IoT applet, GetVersion, GetRandom of 1 to
+ * 128 bytes, ReadECCurveList, GetFreeMemory of type 01, 02 or 03,
+ * ReadIDList of any offset with filter FFh, CheckObjectExists or
+ * ReadAttributes of any identifier, each with the bytes of se050_apdu.h
+ * and nothing else. The list is written here again, byte by byte, not
+ * taken from se050_apdu.c. A test that sends another command on purpose
+ * sets any_apdu.
+ */
+#ifndef FAKE_SE050_H
+#define FAKE_SE050_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "i2c_bus.h"
+
+#define FAKE_SE050_LOG 64
+#define FAKE_SE050_OBJECTS 300
+
+struct fake_se050 {
+  /* behaviour the test chooses */
+  bool absent;               /* nothing acknowledges, ever */
+  bool mute;                 /* takes every write, never has an answer */
+  unsigned busy_polls;       /* reads refused after each block written to it, before the answer */
+  unsigned write_nacks;      /* writes refused before one is taken */
+  unsigned corrupt_out;      /* the next n blocks it sends have a wrong CRC */
+  unsigned corrupt_in;       /* the next n blocks it receives are taken as damaged */
+  unsigned wtx;              /* WTX requests before each answer to an I-block */
+  uint8_t wtx_mult;
+  unsigned wrong_seq;        /* the next n I-blocks it sends, resends included, carry the wrong N(S) */
+  unsigned truncate_out;     /* the next n blocks it sends end 2 bytes short (the read fails) */
+  bool bad_nad_once;         /* the next block it sends starts with 0x00 */
+  bool bad_nad_crc_ok;       /* ... and its CRC is computed over that 0x00 */
+  bool wrong_s_response;     /* answers RESYNCH, GET ATR and soft reset with S(IFS response) */
+  bool long_tlv;             /* TLV lengths always as 82h and two bytes, as the chip did on 2026-12-12 */
+  size_t chunk;              /* the most information per I-block it sends (0: 254) */
+  bool refuse_get_atr;       /* answers GET ATR with an R-block, as if it did not know it */
+  uint8_t version[7];        /* what SELECT and GetVersion report */
+  uint8_t random_byte;       /* GetRandom answers with this byte counting up */
+  uint16_t sw_override;      /* if not 0: the status word of every answer, with no data */
+  bool oversize;             /* GetRandom answers 200 bytes more than asked */
+  bool any_apdu;             /* the test sends commands of its own: do not count them as forbidden */
+  unsigned r_instead;        /* the next n I-blocks are answered with an R-block and not taken: r_instead_pcb */
+  uint8_t r_instead_pcb;     /* that R-block's PCB, and r_instead_len bytes of information after it */
+  uint8_t r_instead_len;
+  uint8_t wtx_len;           /* length of the WTX request's information field, if not 1 */
+  unsigned wtx_on_s;         /* WTX requests before the answer to each S request */
+  bool corrupt_each;         /* every new block it sends is damaged the first time, whole on the resend */
+  unsigned corrupt_in_nth;   /* if not 0: the nth block it receives from now is taken as damaged, once */
+  uint8_t s_r_len;           /* with refuse_get_atr: that R-block carries this many bytes of information */
+  const uint8_t *raw_answer; /* if set: the whole answer to the next command, as given, status word and all */
+  size_t raw_answer_len;
+  unsigned raw_at;           /* if not 0: raw_answer is for the command with this number (apdus), not the next */
+  uint32_t ids[FAKE_SE050_OBJECTS]; /* the objects it holds, in the order ReadIDList gives them */
+  unsigned nids;
+  unsigned idlist_page;      /* identifiers per ReadIDList answer (0: all that are left) */
+  uint8_t more_value;        /* if not 0: the MoreIndicator of every ReadIDList answer */
+  uint8_t curves[17];        /* ReadECCurveList: one SetIndicator per curve 01h to 11h */
+  uint16_t free_mem[3];      /* GetFreeMemory, per type */
+  bool free_mem_4;           /* ... answered with four bytes, as [P&T] reads for some applet versions */
+  uint8_t attr_tag;          /* the tag of the ReadAttributes answer (0: 43h) */
+  uint32_t sw_id;            /* if sw_id_sw is not 0: commands about this identifier get that status word */
+  uint16_t sw_id_sw;
+  unsigned mute_after;       /* if not 0: after taking this many commands it goes mute */
+  uint32_t hold_cmd_ms;      /* after an I-block, no block can be read before this many ms of delays */
+  uint32_t hold_wtx_ms;      /* after a WTX answer, likewise: the chip's processing time */
+  unsigned corrupt_answer;   /* the I-block of each answer is sent damaged this many times, resends included */
+  unsigned corrupt_answer_at; /* if not 0: corrupt_answer applies to the answer of this command (apdus) only */
+  unsigned corrupt_r;        /* the next n R-blocks it makes (not resends) are sent damaged */
+  unsigned mute_before;      /* if not 0: the command with this number (apdus) is not run; the chip goes mute
+                              * (a power cut as the command arrives) */
+  /* An extension for commands beyond those above (an application's own model of further commands):
+   * ext is asked first about every command; if it returns true it has
+   * answered (data to p, *len, *sw), and a command it answers gets
+   * wtx_ext WTX requests before its answer, in addition to wtx. ext_allowed
+   * says whether an I-block's APDU may be sent to the real chip beyond the
+   * read-only list; NULL: nothing more is allowed. */
+  bool (*ext)(void *ctx, const uint8_t *c, size_t len, uint8_t *p, size_t *plen, uint16_t *sw);
+  bool (*ext_allowed)(void *ctx, const uint8_t *c, size_t len);
+  void *ext_ctx;
+  unsigned wtx_ext;
+  uint32_t hold_ext_ms;      /* like hold_cmd_ms, for the commands ext answers (the chip's processing time) */
+
+  /* what happened */
+  unsigned writes, reads, nacked_reads, nacked_writes;
+  unsigned blocks_in, crc_errors_in;
+  unsigned wtx_sent, wtx_answers, wtx_bad_answers;
+  unsigned resent, i_blocks_in, r_blocks_in, s_blocks_in;
+  unsigned soft_resets_in;         /* S(interface soft reset) requests taken */
+  uint32_t wtx_answer_ms[64];      /* fake.ms at each WTX answer taken */
+  uint32_t ready_ms;               /* fake.ms when the last block it sent became readable */
+  unsigned apdus;
+  unsigned unknown_apdus;          /* commands it does not know, answered 6D00 */
+  unsigned curve_cmds, mem_cmds, idlist_cmds, exist_cmds, attr_cmds;
+  unsigned forbidden;              /* blocks written to it that are not on the list of allowed ones */
+  uint8_t forbidden_pcb;           /* the PCB of the last of them */
+  unsigned midchain_i_blocks;      /* I-blocks that arrived while a chained answer was unfinished */
+  uint8_t last_apdu[300];
+  size_t last_apdu_len;
+  uint8_t pcb_in[FAKE_SE050_LOG];  /* PCB of every block received, in order */
+  unsigned npcb_in;
+  uint32_t ms;                     /* delays asked of the bus */
+
+  /* internal */
+  uint8_t ns, nr;
+  uint8_t out[300];
+  size_t out_len, out_pos;
+  bool have_out;
+  uint8_t last_sent[300];
+  size_t last_sent_len;
+  unsigned busy_left;
+  uint8_t pending[1400];  /* the APDU answer still to send, chained */
+  size_t pending_len, pending_pos;
+  unsigned wtx_left;
+  bool awaiting_wtx_answer;
+  unsigned s_wtx_left;
+  uint8_t s_pending_pcb;  /* the S request whose answer waits for a WTX answer; 0 if none */
+  uint32_t ready_at;      /* no block can be read before fake.ms reaches this */
+};
+
+void fake_se050_init(struct fake_se050 *f);
+/* Power off and on: the protocol starts afresh (numbers 0, nothing to
+ * send, not mute); what the chip holds (ids, and the extension's objects)
+ * stays. */
+void fake_se050_power_cycle(struct fake_se050 *f);
+struct i2c_bus fake_se050_bus(struct fake_se050 *f);
+
+#endif

@@ -1,0 +1,561 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * See fake_se050.h.
+ */
+#include "fake_se050.h"
+
+#include <string.h>
+
+#include "se050_t1.h"
+
+/* An ATR in the layout of Nitrokey's se05x crate, from its test of
+ * Atr::parse (src/t1.rs); not one read from a chip. */
+static const uint8_t atr[] = {0x00, 0xa0, 0x00, 0x00, 0x03, 0x96, 0x04, 0x03, 0xe8, 0x00, 0xfe, 0x02,
+                              0x0b, 0x03, 0xe8, 0x08, 0x01, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00,
+                              0x0a, 0x4a, 0x43, 0x4f, 0x50, 0x34, 0x20, 0x41, 0x54, 0x50, 0x4f};
+
+static const uint8_t aid[16] = {0xA0, 0x00, 0x00, 0x03, 0x96, 0x54, 0x53, 0x00,
+                                0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00};
+
+void fake_se050_init(struct fake_se050 *f) {
+  static const uint8_t v[7] = {7, 2, 0, 0x6f, 0xff, 0x01, 0x0b};
+  /* Made up for the tests, not read from a chip: two identifiers the part
+   * was seen to list and one of NXP's range. */
+  static const uint32_t ids[3] = {0x7FFF0201, 0x7FFF0206, 0x7FFF3001};
+
+  memset(f, 0, sizeof(*f));
+  memcpy(f->version, v, sizeof(v));
+  f->wtx_mult = 1;
+  f->random_byte = 0x10;
+  memcpy(f->ids, ids, sizeof(ids));
+  f->nids = 3;
+  memset(f->curves, 0x01, sizeof(f->curves)); /* NOT_SET, */
+  f->curves[2] = 0x02;                       /* but P-256 (03h) SET, as seen on the part */
+  f->free_mem[0] = 0x7FFF;
+  f->free_mem[1] = 0x0F00;
+  f->free_mem[2] = 0x0E00;
+}
+
+void fake_se050_power_cycle(struct fake_se050 *f) {
+  f->ns = f->nr = 0;
+  f->have_out = false;
+  f->out_len = f->out_pos = 0;
+  f->pending_len = f->pending_pos = 0;
+  f->wtx_left = f->s_wtx_left = 0;
+  f->awaiting_wtx_answer = false;
+  f->s_pending_pcb = 0;
+  f->busy_left = 0;
+  f->ready_at = f->ms;
+  f->mute = false;
+  f->mute_after = f->mute_before = 0;
+}
+
+/* Put a block on the way out; the faults apply to this sending only, and
+ * a resend sends it whole. */
+static void queue_raw(struct fake_se050 *f, const uint8_t *frame, size_t len) {
+  memcpy(f->last_sent, frame, len);
+  f->last_sent_len = len;
+  memcpy(f->out, frame, len);
+  f->out_len = len;
+  f->out_pos = 0;
+  f->have_out = true;
+  f->busy_left = f->busy_polls;
+  if (f->corrupt_out) {
+    f->corrupt_out--;
+    f->out[len - 1] ^= 0x01;
+  }
+  if (f->truncate_out) {
+    f->truncate_out--;
+    f->out_len -= 2;
+  }
+  if (f->wrong_seq && !(frame[1] & 0x80)) {
+    /* as sent: the other N(S) */
+    f->wrong_seq--;
+    f->out[1] ^= 0x40;
+    se050_t1_crc(f->out, f->out_len - 2, f->out + f->out_len - 2);
+  }
+  if (f->bad_nad_once) {
+    f->bad_nad_once = false;
+    f->out[0] = 0x00;
+    if (f->bad_nad_crc_ok) se050_t1_crc(f->out, f->out_len - 2, f->out + f->out_len - 2);
+  }
+}
+
+static void queue(struct fake_se050 *f, uint8_t pcb, const uint8_t *inf, size_t len) {
+  uint8_t b[300];
+
+  b[0] = 0xA5;
+  b[1] = pcb;
+  b[2] = (uint8_t) len;
+  if (len) memcpy(b + 3, inf, len);
+  se050_t1_crc(b, 3 + len, b + 3 + len);
+  queue_raw(f, b, 3 + len + 2);
+}
+
+static void resend(struct fake_se050 *f) {
+  uint8_t b[300];
+  size_t n = f->last_sent_len;
+
+  f->resent++;
+  memcpy(b, f->last_sent, n);
+  queue_raw(f, b, n);
+}
+
+/* The five commands added on 2026-12-13, byte by byte (docs/se050.md):
+ * ReadECCurveList, GetFreeMemory, ReadIDList, CheckObjectExists (P2 27h;
+ * 28h would be DeleteObject, 2Ah DeleteAll) and ReadAttributes. Only the
+ * memory type, the offset and the identifier may vary. */
+static bool is_read_only(const uint8_t *c, size_t n) {
+  static const uint8_t curves[5] = {0x80, 0x02, 0x0B, 0x25, 0x00};
+  static const uint8_t memory[7] = {0x80, 0x04, 0x00, 0x22, 0x03, 0x41, 0x01};
+  static const uint8_t list_head[9] = {0x80, 0x02, 0x00, 0x25, 0x00, 0x00, 0x07, 0x41, 0x02};
+  static const uint8_t list_tail[5] = {0x42, 0x01, 0xFF, 0x00, 0x00};
+  static const uint8_t exists[7] = {0x80, 0x04, 0x00, 0x27, 0x06, 0x41, 0x04};
+  static const uint8_t attributes[7] = {0x80, 0x02, 0x00, 0x3B, 0x06, 0x41, 0x04};
+
+  if (n == 5) return !memcmp(c, curves, 5);
+  if (n == 8) return !memcmp(c, memory, 7) && c[7] >= 0x01 && c[7] <= 0x03;
+  if (n == 16) return !memcmp(c, list_head, 9) && !memcmp(c + 11, list_tail, 5);
+  if (n == 11) return !memcmp(c, exists, 7) || !memcmp(c, attributes, 7);
+  return false;
+}
+
+/* The rule about what may reach the real chip; see fake_se050.h. */
+static bool allowed(const struct fake_se050 *f, const uint8_t *b, size_t len) {
+  uint8_t crc[2], pcb;
+  size_t n;
+
+  if (len < 5 || b[0] != 0x5A || (size_t) b[2] + 5 != len) return false;
+  se050_t1_crc(b, len - 2, crc);
+  if (crc[0] != b[len - 2] || crc[1] != b[len - 1]) return false;
+  pcb = b[1];
+  n = b[2];
+  if (pcb == 0xC0 || pcb == 0xC7 || pcb == 0xCF) return n == 0;
+  if (pcb == 0xE3) return n == 1;
+  if ((pcb & 0xC0) == 0x80)
+    return n == 0 && (pcb == 0x80 || pcb == 0x81 || pcb == 0x82 || pcb == 0x90 || pcb == 0x91 || pcb == 0x92);
+  if (pcb != 0x00 && pcb != 0x40) return false; /* an I-block with the M bit, or any other S-block */
+  if (f->any_apdu) return true;
+  b += 3;
+  if (n == 22) return b[0] == 0x00 && b[1] == 0xA4 && b[2] == 0x04 && b[3] == 0x00 && b[4] == 16 && !memcmp(b + 5, aid, 16) && b[21] == 0x00;
+  if (n == 5 && b[0] == 0x80 && b[1] == 0x04 && b[2] == 0x00 && b[3] == 0x20 && b[4] == 0x00) return true;
+  if (n == 13) {
+    static const uint8_t head[9] = {0x80, 0x04, 0x00, 0x49, 0x00, 0x00, 0x04, 0x41, 0x02};
+    size_t want = (size_t) b[9] << 8 | b[10];
+
+    return !memcmp(b, head, 9) && want >= 1 && want <= 128 && b[11] == 0 && b[12] == 0;
+  }
+  if (is_read_only(b, n)) return true;
+  return f->ext_allowed && f->ext_allowed(f->ext_ctx, b, n);
+}
+
+static void r_block(struct fake_se050 *f, uint8_t err) {
+  if (f->corrupt_r) {
+    f->corrupt_r--;
+    f->corrupt_out++;
+  }
+  queue(f, (uint8_t) (0x80 | (f->nr << 4) | err), NULL, 0);
+}
+
+/* The next block of the pending answer, or a WTX request before it. */
+static void next(struct fake_se050 *f) {
+  size_t chunk = f->chunk ? f->chunk : 254, left = f->pending_len - f->pending_pos, n;
+  uint8_t pcb;
+
+  if (f->wtx_left) {
+    uint8_t inf[4] = {f->wtx_mult, 0, 0, 0};
+
+    f->wtx_left--;
+    f->wtx_sent++;
+    f->awaiting_wtx_answer = true;
+    queue(f, 0xC3, inf, f->wtx_len ? f->wtx_len : 1);
+    return;
+  }
+  f->awaiting_wtx_answer = false;
+  n = left < chunk ? left : chunk;
+  pcb = (uint8_t) ((f->ns << 6) | (left > chunk ? 0x20 : 0));
+  f->ns ^= 1;
+  if (f->corrupt_each) f->corrupt_out = 1;
+  if (f->corrupt_answer && (!f->corrupt_answer_at || f->apdus == f->corrupt_answer_at)) f->corrupt_out = f->corrupt_answer;
+  queue(f, pcb, f->pending + f->pending_pos, n);
+  f->pending_pos += n;
+}
+
+static size_t put_tlv41(const struct fake_se050 *f, uint8_t *p, size_t n) {
+  size_t i = 0;
+
+  p[i++] = 0x41;
+  if (n < 0x80 && !f->long_tlv) {
+    p[i++] = (uint8_t) n;
+  } else if (n < 0x100 && !f->long_tlv) {
+    p[i++] = 0x81;
+    p[i++] = (uint8_t) n;
+  } else {
+    p[i++] = 0x82;
+    p[i++] = (uint8_t) (n >> 8);
+    p[i++] = (uint8_t) n;
+  }
+  return i;
+}
+
+static bool holds(const struct fake_se050 *f, uint32_t id) {
+  unsigned i;
+
+  for (i = 0; i < f->nids; i++)
+    if (f->ids[i] == id) return true;
+  return false;
+}
+
+static uint32_t id_at(const uint8_t *p) {
+  return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
+}
+
+static size_t put_tlv(const struct fake_se050 *f, uint8_t tag, uint8_t *p, size_t n) {
+  size_t i = put_tlv41(f, p, n);
+
+  p[0] = tag;
+  return i;
+}
+
+/* The answers to the five commands that look at objects. 0 if c is none
+ * of them; otherwise the length of the answer's data in p, and *sw. */
+static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw, bool *known) {
+  size_t i = 0, k;
+
+  *known = true;
+  if (len == 5 && !memcmp(c, ((const uint8_t[]){0x80, 0x02, 0x0B, 0x25, 0x00}), 5)) {
+    f->curve_cmds++;
+    i = put_tlv41(f, p, sizeof(f->curves));
+    memcpy(p + i, f->curves, sizeof(f->curves));
+    return i + sizeof(f->curves);
+  }
+  if (len == 8 && is_read_only(c, len)) {
+    uint16_t m = f->free_mem[c[7] - 1];
+
+    f->mem_cmds++;
+    i = put_tlv41(f, p, f->free_mem_4 ? 4 : 2);
+    if (f->free_mem_4) {
+      p[i++] = 0;
+      p[i++] = 0;
+    }
+    p[i++] = (uint8_t) (m >> 8);
+    p[i++] = (uint8_t) m;
+    return i;
+  }
+  if (len == 16 && is_read_only(c, len)) {
+    size_t off = (size_t) c[9] << 8 | c[10], n = off < f->nids ? f->nids - off : 0;
+
+    f->idlist_cmds++;
+    if (f->idlist_page && n > f->idlist_page) n = f->idlist_page;
+    i = put_tlv41(f, p, 1);
+    p[i++] = f->more_value ? f->more_value : off + n < f->nids ? 0x02 : 0x01;
+    i += put_tlv(f, 0x42, p + i, 4 * n);
+    for (k = 0; k < n; k++) {
+      uint32_t id = f->ids[off + k];
+
+      p[i++] = (uint8_t) (id >> 24);
+      p[i++] = (uint8_t) (id >> 16);
+      p[i++] = (uint8_t) (id >> 8);
+      p[i++] = (uint8_t) id;
+    }
+    return i;
+  }
+  if (len == 11 && is_read_only(c, len)) {
+    uint32_t id = id_at(c + 7);
+
+    if (f->sw_id_sw && id == f->sw_id) {
+      *sw = f->sw_id_sw;
+      return 0;
+    }
+    if (c[1] == 0x04) { /* CheckObjectExists */
+      f->exist_cmds++;
+      i = put_tlv41(f, p, 1);
+      p[i++] = holds(f, id) ? 0x01 : 0x02;
+      return i;
+    }
+    f->attr_cmds++;
+    if (!holds(f, id)) {
+      *sw = 0x6985; /* this model's choice: the sources do not say */
+      return 0;
+    }
+    /* Laid out as se050_apdu.h has it, made up: identifier, type 0Bh, not an
+     * authentication object, 2 + 4 + 2 bytes of 0, nine arbitrary
+     * bytes in place of a policy, origin provisioned, version 1 */
+    i = put_tlv(f, f->attr_tag ? f->attr_tag : 0x43, p, 28);
+    memcpy(p + i, c + 7, 4);
+    i += 4;
+    p[i++] = 0x0B;
+    p[i++] = 0x01;
+    memset(p + i, 0, 8);
+    i += 8;
+    memcpy(p + i, ((const uint8_t[]){0x08, 0, 0, 0, 0, 0x00, 0x20, 0x00, 0x00}), 9);
+    i += 9;
+    p[i++] = 0x03;
+    memcpy(p + i, ((const uint8_t[]){0, 0, 0, 1}), 4);
+    return i + 4;
+  }
+  *known = false;
+  return 0;
+}
+
+static void apdu(struct fake_se050 *f, const uint8_t *c, size_t len) {
+  uint8_t *p = f->pending;
+  size_t i = 0, k;
+  uint16_t sw = 0x9000;
+
+  f->apdus++;
+  memcpy(f->last_apdu, c, len);
+  f->last_apdu_len = len;
+  if (f->mute_before && f->apdus == f->mute_before) {
+    f->mute = true; /* the power went as the command arrived: not run */
+    f->apdus--;
+    return;
+  }
+  if (f->ext && !f->sw_override && !f->raw_answer) {
+    size_t n = 0;
+
+    if (f->ext(f->ext_ctx, c, len, p, &n, &sw)) {
+      p[n++] = (uint8_t) (sw >> 8);
+      p[n++] = (uint8_t) sw;
+      f->pending_len = n;
+      f->pending_pos = 0;
+      f->wtx_left = f->wtx + f->wtx_ext;
+      if (f->hold_ext_ms) f->ready_at = f->ms + f->hold_ext_ms;
+      next(f);
+      return;
+    }
+  }
+  if (f->raw_answer && (!f->raw_at || f->apdus == f->raw_at)) {
+    memcpy(p, f->raw_answer, f->raw_answer_len);
+    f->pending_len = f->raw_answer_len;
+    f->pending_pos = 0;
+    f->raw_answer = NULL;
+    f->wtx_left = f->wtx;
+    next(f);
+    return;
+  }
+  if (f->sw_override) {
+    sw = f->sw_override;
+  } else if (len == 22 && c[0] == 0x00 && c[1] == 0xA4 && c[2] == 0x04 && c[3] == 0x00 && c[4] == 16 &&
+             !memcmp(c + 5, aid, 16) && c[21] == 0x00) {
+    memcpy(p, f->version, 7);
+    i = 7;
+  } else if (len == 5 && c[0] == 0x80 && c[1] == 0x04 && c[2] == 0x00 && c[3] == 0x20 && c[4] == 0x00) {
+    i = put_tlv41(f, p, 7);
+    memcpy(p + i, f->version, 7);
+    i += 7;
+  } else if (len == 13 && c[0] == 0x80 && c[1] == 0x04 && c[2] == 0x00 && c[3] == 0x49 && c[4] == 0 && c[5] == 0 &&
+             c[6] == 4 && c[7] == 0x41 && c[8] == 2 && c[11] == 0 && c[12] == 0) {
+    size_t n = (size_t) c[9] << 8 | c[10];
+
+    if (f->oversize) n += 200;
+    if (n > 500) n = 500;
+    i = put_tlv41(f, p, n);
+    for (k = 0; k < n; k++) p[i++] = f->random_byte++;
+  } else {
+    bool known;
+
+    i = objects(f, c, len, p, &sw, &known);
+    if (!known) {
+      f->unknown_apdus++;
+      sw = 0x6D00;
+    }
+  }
+  p[i++] = (uint8_t) (sw >> 8);
+  p[i++] = (uint8_t) sw;
+  f->pending_len = i;
+  f->pending_pos = 0;
+  f->wtx_left = f->wtx;
+  next(f);
+}
+
+static int fake_write(void *ctx, uint8_t addr, const uint8_t *b, size_t len) {
+  struct fake_se050 *f = ctx;
+  uint8_t crc[2], pcb;
+
+  f->writes++;
+  if (!allowed(f, b, len)) { /* whether or not anything acknowledges: the bytes were on the bus */
+    f->forbidden++;
+    f->forbidden_pcb = len >= 2 ? b[1] : 0;
+  }
+  if (f->absent || addr != SE050_I2C_ADDR) return I2C_BUS_NACK;
+  if (f->write_nacks) {
+    f->write_nacks--;
+    f->nacked_writes++;
+    return I2C_BUS_NACK;
+  }
+  f->blocks_in++;
+  if (len >= 2) {
+    uint32_t hold = (b[1] & 0x80) == 0 ? f->hold_cmd_ms : b[1] == 0xE3 ? f->hold_wtx_ms : 0;
+
+    f->ready_at = f->ms + hold;
+    if (b[1] == 0xE3 && f->wtx_answers < 64) f->wtx_answer_ms[f->wtx_answers] = f->ms;
+  }
+  if (f->corrupt_in_nth && --f->corrupt_in_nth == 0) f->corrupt_in = 1;
+  f->have_out = false; /* a new block replaces whatever was not read */
+  if (len >= 2 && f->npcb_in < FAKE_SE050_LOG) f->pcb_in[f->npcb_in++] = b[1];
+  if (len >= 5) se050_t1_crc(b, len - 2, crc);
+  if (len < 5 || b[0] != 0x5A || (size_t) b[2] + 5 != len || crc[0] != b[len - 2] || crc[1] != b[len - 1] ||
+      f->corrupt_in) {
+    if (f->corrupt_in) f->corrupt_in--;
+    f->crc_errors_in++;
+    if (!f->mute) r_block(f, 0x01);
+    return I2C_BUS_OK;
+  }
+  if (f->mute) return I2C_BUS_OK;
+  pcb = b[1];
+  if (!(pcb & 0x80)) {
+    f->i_blocks_in++;
+    if (f->r_instead) {
+      uint8_t inf[4] = {0, 0, 0, 0};
+
+      f->r_instead--;
+      queue(f, f->r_instead_pcb, inf, f->r_instead_len);
+      return I2C_BUS_OK;
+    }
+    if (f->pending_pos < f->pending_len) {
+      /* a new command while a chained answer is unfinished: this model
+       * refuses it; what the chip does is not known */
+      f->midchain_i_blocks++;
+      r_block(f, 0x02);
+      return I2C_BUS_OK;
+    }
+    if (((pcb >> 6) & 1) != f->nr || (pcb & 0x20)) {
+      r_block(f, 0x02); /* wrong N(S), or chaining, which this model does not take */
+      return I2C_BUS_OK;
+    }
+    f->nr ^= 1;
+    apdu(f, b + 3, b[2]);
+    if (f->mute_after && f->apdus >= f->mute_after) f->mute = true;
+  } else if ((pcb & 0xC0) == 0x80) {
+    f->r_blocks_in++;
+    if (!(pcb & 0x03) && ((pcb >> 4) & 1) == f->ns && f->pending_pos < f->pending_len && !f->awaiting_wtx_answer)
+      next(f); /* acknowledgement of a chained block */
+    else
+      resend(f);
+  } else {
+    f->s_blocks_in++;
+    if (f->wrong_s_response && (pcb == 0xC0 || pcb == 0xC7 || pcb == 0xCF)) {
+      queue(f, 0xE1, NULL, 0);
+      return I2C_BUS_OK;
+    }
+    if (pcb == 0xC0 || pcb == 0xC7 || pcb == 0xCF) {
+      if (f->s_pending_pcb != pcb) f->s_wtx_left = f->wtx_on_s; /* a request, not the same one sent again */
+      if (f->s_wtx_left) {
+        f->s_wtx_left--;
+        f->wtx_sent++;
+        f->s_pending_pcb = pcb;
+        queue(f, 0xC3, &f->wtx_mult, 1);
+        return I2C_BUS_OK;
+      }
+      f->s_pending_pcb = 0;
+    }
+    if (pcb == 0xE3 && f->s_pending_pcb) {
+      f->wtx_answers++;
+      if (b[2] != 1 || b[3] != f->wtx_mult) f->wtx_bad_answers++;
+      pcb = f->s_pending_pcb; /* the waiting is over, or the next WTX follows */
+      if (f->s_wtx_left) {
+        f->s_wtx_left--;
+        f->wtx_sent++;
+        queue(f, 0xC3, &f->wtx_mult, 1);
+        return I2C_BUS_OK;
+      }
+      f->s_pending_pcb = 0;
+    }
+    switch (pcb) {
+    case 0xC0:
+      f->ns = f->nr = 0;
+      f->pending_len = f->pending_pos = 0;
+      queue(f, 0xE0, NULL, 0);
+      break;
+    case 0xC7:
+      if (f->refuse_get_atr) {
+        uint8_t inf[4] = {0, 0, 0, 0};
+
+        queue(f, (uint8_t) (0x82 | (f->nr << 4)), inf, f->s_r_len);
+      } else {
+        queue(f, 0xE7, atr, sizeof(atr));
+      }
+      break;
+    case 0xCF:
+      f->soft_resets_in++;
+      f->ns = f->nr = 0;
+      f->pending_len = f->pending_pos = 0;
+      queue(f, 0xEF, atr, sizeof(atr));
+      break;
+    case 0xE3:
+      f->wtx_answers++;
+      if (b[2] != 1 || b[3] != f->wtx_mult) f->wtx_bad_answers++;
+      if (f->awaiting_wtx_answer) next(f);
+      break;
+    default:
+      r_block(f, 0x02);
+    }
+  }
+  return I2C_BUS_OK;
+}
+
+static int fake_read(void *ctx, uint8_t addr, uint8_t *b, size_t len) {
+  struct fake_se050 *f = ctx;
+
+  f->reads++;
+  if (f->absent || addr != SE050_I2C_ADDR || !f->have_out) {
+    f->nacked_reads++;
+    return I2C_BUS_NACK;
+  }
+  if (f->ms < f->ready_at) {
+    f->nacked_reads++;
+    return I2C_BUS_NACK;
+  }
+  if (f->out_pos == 0) f->ready_ms = f->ms;
+  if (f->busy_left) {
+    f->busy_left--;
+    f->nacked_reads++;
+    return I2C_BUS_NACK;
+  }
+  if (f->out_pos + len > f->out_len) {
+    f->have_out = false; /* a short block: the rest never comes */
+    f->nacked_reads++;
+    return I2C_BUS_NACK;
+  }
+  memcpy(b, f->out + f->out_pos, len);
+  f->out_pos += len;
+  if (f->out_pos == f->out_len) f->have_out = false;
+  return I2C_BUS_OK;
+}
+
+/* The transport sends whole frames and has no use for a register transfer.
+ * One would put bytes on the bus all the same, so it counts as forbidden. */
+static int no_reg(void *ctx, uint8_t addr, uint8_t reg, uint8_t *buf, size_t len) {
+  struct fake_se050 *f = ctx;
+
+  (void) addr, (void) buf, (void) len;
+  f->forbidden++;
+  f->forbidden_pcb = reg;
+  return I2C_BUS_ERR;
+}
+
+static int no_reg_w(void *ctx, uint8_t addr, uint8_t reg, const uint8_t *buf, size_t len) {
+  struct fake_se050 *f = ctx;
+
+  (void) addr, (void) buf, (void) len;
+  f->forbidden++;
+  f->forbidden_pcb = reg;
+  return I2C_BUS_ERR;
+}
+
+static void fake_delay(void *ctx, uint32_t ms) {
+  struct fake_se050 *f = ctx;
+
+  f->ms += ms;
+}
+
+struct i2c_bus fake_se050_bus(struct fake_se050 *f) {
+  struct i2c_bus bus = {.read_reg = no_reg,
+                        .write_reg = no_reg_w,
+                        .read = fake_read,
+                        .write = fake_write,
+                        .delay_ms = fake_delay,
+                        .ctx = f};
+  return bus;
+}

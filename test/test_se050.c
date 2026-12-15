@@ -1,0 +1,1576 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Tests for the SE050 transport (se050_t1.c) and its commands
+ * (se050_apdu.c), against a model of the chip's end of the protocol
+ * (fake_se050.c). Run on the development machine with "make test", or:
+ *
+ *   cc -Wall -Wextra -O2 -Isrc -o /tmp/test_se050 test/test_se050.c test/fake_se050.c src/se050_t1.c src/se050_apdu.c && /tmp/test_se050
+ *
+ * The model is written from the same sources as the transport: these tests
+ * show that the transport does what it intends, not that the chip agrees.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "se050_apdu.h"
+#include "se050_t1.h"
+#include "fake_se050.h"
+
+static int failures, checks;
+
+static void check(const char *what, int ok) {
+  checks++;
+  if (!ok) failures++;
+  printf("%-4s %s\n", ok ? "ok" : "FAIL", what);
+}
+
+static struct fake_se050 fake;
+static struct se050_t1 t;
+
+/* Every block the code under test has written, in every test, is checked by
+ * the model against the list of blocks that may reach the real chip
+ * (fake_se050.h). The count is carried over each new start. */
+static unsigned forbidden_total;
+static uint8_t forbidden_last;
+
+static unsigned unknown_total; /* commands the model did not know, outside tests that send their own */
+
+static void reinit(void) {
+  forbidden_total += fake.forbidden;
+  if (fake.forbidden) forbidden_last = fake.forbidden_pcb;
+  if (!fake.any_apdu) unknown_total += fake.unknown_apdus;
+  fake_se050_init(&fake);
+}
+
+static void start(void) {
+  struct i2c_bus bus;
+
+  reinit();
+  bus = fake_se050_bus(&fake);
+  se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+}
+
+/* ---- the CRC --------------------------------------------------------- */
+
+/* The same CRC computed another way: MSB first with the polynomial 0x1021 on
+ * bit-reversed bytes, the result bit-reversed. */
+static uint8_t rev8(uint8_t b) {
+  uint8_t r = 0;
+  int i;
+  for (i = 0; i < 8; i++) r = (uint8_t) (r << 1 | ((b >> i) & 1));
+  return r;
+}
+
+static uint16_t crc_other(const uint8_t *b, size_t len) {
+  uint16_t c = 0xFFFF, r = 0;
+  size_t i;
+  int k;
+
+  for (i = 0; i < len; i++) {
+    c ^= (uint16_t) (rev8(b[i]) << 8);
+    for (k = 0; k < 8; k++) c = (c & 0x8000) ? (uint16_t) (c << 1 ^ 0x1021) : (uint16_t) (c << 1);
+  }
+  for (k = 0; k < 16; k++) r = (uint16_t) (r << 1 | ((c >> k) & 1));
+  return (uint16_t) (r ^ 0xFFFF);
+}
+
+static void test_crc(void) {
+  static const uint8_t check_str[] = "123456789";
+  uint8_t out[2], b[64];
+  int i, same = 1;
+
+  /* The published check value of the X.25 CRC (CRC-16/IBM-SDLC) */
+  se050_t1_crc(check_str, 9, out);
+  check("CRC of \"123456789\" is 906E, sent 6E 90", out[0] == 0x6E && out[1] == 0x90);
+  for (i = 0; i < 64; i++) b[i] = (uint8_t) (i * 37 + 11);
+  for (i = 0; i <= 64; i++) {
+    uint16_t o = crc_other(b, (size_t) i);
+    se050_t1_crc(b, (size_t) i, out);
+    if (out[0] != (uint8_t) o || out[1] != (uint8_t) (o >> 8)) same = 0;
+  }
+  check("CRC agrees with a second formulation for 0 to 64 bytes", same);
+  {
+    /* Blocks the SE050E2 on the bench sent on 2026-12-12 (docs/se050.md):
+     * the answer to RESYNCH and the answer to SELECT. */
+    static const uint8_t rsp[] = {0xa5, 0xe0, 0x00, 0x3f, 0x19};
+    static const uint8_t sel[] = {0xa5, 0x00, 0x09, 0x07, 0x02, 0x00, 0x3f, 0x9f, 0xff, 0xff, 0x90, 0x00, 0xc2, 0x76};
+    uint8_t a[2], b[2];
+
+    se050_t1_crc(rsp, 3, a);
+    se050_t1_crc(sel, 12, b);
+    check("CRC matches two blocks the chip sent", a[0] == 0x3f && a[1] == 0x19 && b[0] == 0xc2 && b[1] == 0x76);
+  }
+}
+
+/* ---- set-up ------------------------------------------------------------ */
+
+static void test_init(void) {
+  struct i2c_bus bus;
+
+  reinit();
+  bus = fake_se050_bus(&fake);
+  bus.read = NULL;
+  check("bus without read: refused", se050_t1_init(&t, &bus, SE050_I2C_ADDR) == SE050_T1_ERR_ARG);
+  bus = fake_se050_bus(&fake);
+  bus.write = NULL;
+  check("bus without write: refused", se050_t1_init(&t, &bus, SE050_I2C_ADDR) == SE050_T1_ERR_ARG);
+  bus = fake_se050_bus(&fake);
+  bus.delay_ms = NULL;
+  check("bus without delay: refused", se050_t1_init(&t, &bus, SE050_I2C_ADDR) == SE050_T1_ERR_ARG);
+  check("no bus: refused", se050_t1_init(&t, NULL, SE050_I2C_ADDR) == SE050_T1_ERR_ARG);
+  start();
+  check("init sends nothing", fake.writes == 0 && fake.reads == 0);
+}
+
+/* ---- S-blocks ------------------------------------------------------------ */
+
+static const uint8_t *frames_out[16];
+static size_t frames_len[16];
+static uint8_t frames_buf[16][300];
+static unsigned nframes_out;
+
+static void rec(void *ctx, bool to_chip, const uint8_t *f, size_t len) {
+  (void) ctx;
+  if (to_chip && nframes_out < 16 && len <= 300) {
+    memcpy(frames_buf[nframes_out], f, len);
+    frames_out[nframes_out] = frames_buf[nframes_out];
+    frames_len[nframes_out++] = len;
+  }
+}
+
+static void test_s_blocks(void) {
+  uint8_t atr[64], crc[2];
+  size_t len;
+
+  start();
+  nframes_out = 0;
+  t.trace = rec;
+  check("GET ATR: ok", se050_t1_get_atr(&t, atr, sizeof(atr), &len) == SE050_T1_OK);
+  check("GET ATR: 35 bytes, as the model sends", len == 35 && atr[0] == 0x00 && atr[1] == 0xa0 && atr[34] == 0x4f);
+  se050_t1_crc((const uint8_t[]){0x5A, 0xC7, 0x00}, 3, crc);
+  check("GET ATR: sent exactly 5A C7 00 and the CRC", nframes_out == 1 && frames_len[0] == 5 &&
+                                                         !memcmp(frames_out[0], ((const uint8_t[]){0x5A, 0xC7, 0x00}), 3) &&
+                                                         frames_out[0][3] == crc[0] && frames_out[0][4] == crc[1]);
+  check("GET ATR: too small a buffer is refused", se050_t1_get_atr(&t, atr, 10, &len) == SE050_T1_ERR_OVERFLOW);
+
+  nframes_out = 0;
+  t.ns = t.nr = 1;
+  check("RESYNCH: ok", se050_t1_resync(&t) == SE050_T1_OK);
+  check("RESYNCH: sent 5A C0 00", nframes_out == 1 && frames_out[0][1] == 0xC0 && frames_out[0][2] == 0);
+  check("RESYNCH: sequence numbers back to 0", t.ns == 0 && t.nr == 0);
+
+  nframes_out = 0;
+  t.ns = t.nr = 1;
+  check("interface soft reset: ok", se050_t1_soft_reset(&t, atr, sizeof(atr), &len) == SE050_T1_OK);
+  check("interface soft reset: sent 5A CF 00, ATR back", nframes_out == 1 && frames_out[0][1] == 0xCF && len == 35);
+  check("interface soft reset: sequence numbers back to 0", t.ns == 0 && t.nr == 0);
+  t.trace = NULL;
+
+  start();
+  fake.refuse_get_atr = true;
+  check("GET ATR refused with R-blocks: an error, not a hang",
+        se050_t1_get_atr(&t, atr, sizeof(atr), &len) == SE050_T1_ERR_CRC);
+  check("GET ATR refused: sent 1 + 10 times, then S(interface soft reset), answered",
+        fake.s_blocks_in == 1 + SE050_T1_RETRIES + 1 && fake.soft_resets_in == 1 && t.stats.soft_resets == 1 &&
+            !t.need_reset && !t.desync);
+  start();
+  fake.corrupt_out = 1;
+  check("GET ATR with a damaged answer: sent again, ok", se050_t1_get_atr(&t, atr, sizeof(atr), &len) == SE050_T1_OK && len == 35 && fake.s_blocks_in == 2);
+  start();
+  fake.wrong_s_response = true;
+  check("GET ATR answered with another S response: SE050_T1_ERR_PROTOCOL",
+        se050_t1_get_atr(&t, atr, sizeof(atr), &len) == SE050_T1_ERR_PROTOCOL);
+  check("RESYNCH answered with another S response: SE050_T1_ERR_PROTOCOL",
+        se050_t1_resync(&t) == SE050_T1_ERR_PROTOCOL);
+  start();
+  fake.wtx = 0;
+  fake.busy_polls = 20;
+  check("GET ATR polled for: ok", se050_t1_get_atr(&t, atr, sizeof(atr), &len) == SE050_T1_OK && t.stats.nacked == 20);
+}
+
+/* ---- the commands, normal paths --------------------------------------- */
+
+static void test_commands(void) {
+  static const uint8_t select[] = {0x00, 0xA4, 0x04, 0x00, 0x10, 0xA0, 0x00, 0x00, 0x03, 0x96, 0x54,
+                                   0x53, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00};
+  static const uint8_t version[] = {0x80, 0x04, 0x00, 0x20, 0x00};
+  static const uint8_t random16[] = {0x80, 0x04, 0x00, 0x49, 0x00, 0x00, 0x04, 0x41, 0x02, 0x00, 0x10, 0x00, 0x00};
+  uint8_t data[300], cmd[13];
+  size_t len;
+  uint16_t sw;
+  int i, ok;
+
+  check("SELECT bytes are as written in the header", sizeof(se050_cmd_select) == sizeof(select) &&
+                                                         !memcmp(se050_cmd_select, select, sizeof(select)));
+  se050_cmd_get_random(16, cmd);
+  check("GetRandom 16 bytes are as written in the header", !memcmp(cmd, random16, 13));
+
+  start();
+  check("SELECT: ok", se050_select(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK && sw == 0x9000);
+  check("SELECT: the chip got exactly the command", fake.last_apdu_len == sizeof(select) &&
+                                                       !memcmp(fake.last_apdu, select, sizeof(select)));
+  check("SELECT: 7 bytes of version", len == 7 && !memcmp(data, fake.version, 7));
+  check("GetVersion: ok", se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK && sw == 0x9000);
+  check("GetVersion: the chip got exactly 80 04 00 20 00",
+        fake.last_apdu_len == 5 && !memcmp(fake.last_apdu, version, 5));
+  check("GetVersion: tag 41 read", len == 7 && !memcmp(data, fake.version, 7));
+  check("GetRandom 16: ok", se050_get_random(&t, data, 16, &sw) == SE050_T1_OK && sw == 0x9000);
+  check("GetRandom 16: the chip got exactly the command", fake.last_apdu_len == 13 && !memcmp(fake.last_apdu, random16, 13));
+  for (ok = 1, i = 0; i < 16; i++) ok &= data[i] == (uint8_t) (0x10 + i);
+  check("GetRandom 16: the bytes", ok);
+  check("GetRandom 128 (one block of 132): ok", se050_get_random(&t, data, 128, &sw) == SE050_T1_OK);
+  check("GetRandom 0 and 129: refused, nothing sent", se050_get_random(&t, data, 0, &sw) == SE050_T1_ERR_ARG &&
+                                                         se050_get_random(&t, data, 129, &sw) == SE050_T1_ERR_ARG &&
+                                                         fake.apdus == 4);
+  check("I-blocks alternate N(S): 00 40 00 40", fake.npcb_in == 4 && fake.pcb_in[0] == 0x00 &&
+                                                    fake.pcb_in[1] == 0x40 && fake.pcb_in[2] == 0x00 &&
+                                                    fake.pcb_in[3] == 0x40);
+  check("no retries, no resends", fake.resent == 0 && fake.crc_errors_in == 0 && t.stats.bad_blocks == 0);
+
+  start();
+  fake.sw_override = 0x6985;
+  check("status word 6985: SE050_ERR_SW with the word", se050_select(&t, data, sizeof(data), &len, &sw) == SE050_ERR_SW && sw == 0x6985);
+  fake.sw_override = 0;
+  check("after a status word error the next command works", se050_get_random(&t, data, 16, &sw) == SE050_T1_OK);
+
+  start();
+  {
+    uint8_t big[255];
+    memset(big, 0, sizeof(big));
+    check("a command of 255 bytes: refused, chaining is not implemented",
+          se050_t1_transceive(&t, big, 255, data, sizeof(data), &len) == SE050_T1_ERR_UNSUPPORTED);
+    check("... and nothing was sent", fake.writes == 0);
+    check("a command of 0 bytes: refused", se050_t1_transceive(&t, big, 0, data, sizeof(data), &len) == SE050_T1_ERR_ARG);
+  }
+}
+
+/* ---- faults --------------------------------------------------------------- */
+
+static int random16(void) {
+  uint8_t data[16];
+  uint16_t sw;
+  return se050_get_random(&t, data, 16, &sw);
+}
+
+static void test_faults(void) {
+  uint8_t data[300];
+  size_t len;
+  uint16_t sw;
+  int i, r;
+
+  start();
+  fake.corrupt_out = 1;
+  check("CRC error from the chip: ok after one R-block", random16() == SE050_T1_OK);
+  check("... the R-block was 81 (N(R) 0, CRC error) and the chip sent again",
+        fake.r_blocks_in == 1 && fake.pcb_in[1] == 0x81 && fake.resent == 1);
+
+  start();
+  random16();
+  fake.corrupt_out = 1;
+  r = random16();
+  check("CRC error on the second exchange: the R-block names N(R) 1 (91)", r == SE050_T1_OK && fake.pcb_in[2] == 0x91);
+
+  start();
+  fake.corrupt_in = 1;
+  check("CRC error at the chip: ok after sending again", random16() == SE050_T1_OK);
+  check("... the I-block went twice, the same", t.stats.resent == 1 && fake.crc_errors_in == 1 && fake.i_blocks_in == 1 &&
+                                                  fake.apdus == 1);
+
+  start();
+  fake.corrupt_out = 100;
+  check("CRC errors that do not stop: SE050_T1_ERR_CRC", random16() == SE050_T1_ERR_CRC);
+  check("... after 10 R-blocks, then S(interface soft reset), whose answers are damaged too",
+        fake.r_blocks_in == SE050_T1_RETRIES && fake.pcb_in[11] == 0xCF && fake.soft_resets_in == 1 + SE050_T1_RETRIES &&
+            t.need_reset);
+  fake.corrupt_out = 0;
+  check("... and the next call makes the soft reset first, then works",
+        random16() == SE050_T1_OK && fake.pcb_in[22] == 0xCF && fake.pcb_in[23] == 0x00 && fake.apdus == 2 &&
+            !t.need_reset);
+
+  start();
+  fake.corrupt_in = 100;
+  check("CRC errors at the chip that do not stop: SE050_T1_ERR_CRC", random16() == SE050_T1_ERR_CRC);
+  fake.corrupt_in = 0;
+  check("... next call works", random16() == SE050_T1_OK);
+
+  start();
+  fake.busy_polls = 100;
+  check("no acknowledge for 100 polls: ok", random16() == SE050_T1_OK);
+  check("... 100 polls refused, 101 made", t.stats.nacked == 100 && t.stats.polls == 101);
+
+  start();
+  fake.wtx = 3;
+  fake.wtx_mult = 5;
+  check("three waiting time extensions: ok", random16() == SE050_T1_OK);
+  check("... each answered with E3 and the multiplier echoed", fake.wtx_answers == 3 && fake.wtx_bad_answers == 0 &&
+                                                                  t.stats.wtx == 3);
+  check("... and the I-block went once", fake.i_blocks_in == 1);
+
+  start();
+  fake.wtx = 100000;
+  fake.busy_polls = 20;
+  check("waiting time extensions without end: SE050_T1_ERR_TIMEOUT", random16() == SE050_T1_ERR_TIMEOUT);
+  check("... every request read was answered, within the deadline",
+        fake.wtx_answers == t.stats.wtx && fake.wtx_answers > 32 && fake.wtx_bad_answers == 0 &&
+            fake.ms <= t.budget_ms && fake.ms >= t.budget_ms - 25);
+
+  start();
+  fake.wtx = 2;
+  fake.busy_polls = 300;
+  check("WTX with long waits between: within 1000 ms, ok", random16() == SE050_T1_OK && fake.ms <= 1000);
+  start();
+  fake.wtx = 4;
+  fake.busy_polls = 300;
+  t.budget_ms = 1000;
+  check("WTX that needs more than the deadline: SE050_T1_ERR_TIMEOUT", random16() == SE050_T1_ERR_TIMEOUT);
+  check("... and the budget was kept", fake.ms <= t.budget_ms);
+
+  start();
+  fake.wrong_seq = 1;
+  check("an I-block with the wrong N(S): ok after an R-block", random16() == SE050_T1_OK);
+  check("... the R-block was 82 (N(R) 0, other error)", fake.pcb_in[1] == 0x82 && fake.resent == 1);
+  start();
+  fake.wrong_seq = 100;
+  check("wrong N(S) every time: SE050_T1_ERR_PROTOCOL", random16() == SE050_T1_ERR_PROTOCOL);
+
+  start();
+  fake.truncate_out = 1;
+  check("a block that ends short: ok after an R-block", random16() == SE050_T1_OK && fake.resent == 1);
+  start();
+  fake.bad_nad_once = true;
+  check("a block with NAD 00: ok after an R-block", random16() == SE050_T1_OK && fake.resent == 1);
+
+  start();
+  fake.bad_nad_once = true;
+  fake.bad_nad_crc_ok = true;
+  check("a block with NAD 00 and a CRC that fits: still asked for again", random16() == SE050_T1_OK && fake.resent == 1);
+
+  start();
+  fake.long_tlv = true;
+  {
+    int ok = 1;
+    r = se050_get_random(&t, data, 16, &sw);
+    for (i = 0; i < 16; i++) ok &= data[i] == (uint8_t) (0x10 + i);
+    check("TLV length as 82 00 10, as the chip sends it: the 16 bytes", r == SE050_T1_OK && ok);
+    r = se050_get_version(&t, data, sizeof(data), &len, &sw);
+    check("GetVersion with 82 00 07: the 7 bytes", r == SE050_T1_OK && len == 7 && !memcmp(data, fake.version, 7));
+  }
+
+  start();
+  fake.oversize = true;
+  r = se050_get_random(&t, data, 16, &sw);
+  check("an answer longer than asked: SE050_ERR_FORMAT", r == SE050_ERR_FORMAT);
+  start();
+  fake.oversize = true;
+  fake.chunk = 255;
+  {
+    static const uint8_t cmd[13] = {0x80, 0x04, 0x00, 0x49, 0x00, 0x00, 0x04, 0x41, 0x02, 0x00, 0x33, 0x00, 0x00};
+    r = se050_t1_transceive(&t, cmd, 13, data, 100, &len);
+    check("a block of 255 bytes into a buffer of 100: SE050_T1_ERR_OVERFLOW", r == SE050_T1_ERR_OVERFLOW);
+    check("... nothing beyond the buffer was written (len 0)", len == 0);
+    fake.oversize = false;
+    check("... and the next call resynchronises and works", random16() == SE050_T1_OK);
+  }
+
+  start();
+  fake.mute = true;
+  check("a chip that never answers: SE050_T1_ERR_TIMEOUT", random16() == SE050_T1_ERR_TIMEOUT);
+  check("... after one BWT, 1000 ms", fake.ms >= 990 && fake.ms <= 1000);
+  t.budget_ms = 50;
+  check("... with a budget of 50 ms: in 50 ms", (fake.ms = 0, random16() == SE050_T1_ERR_TIMEOUT) && fake.ms <= 50);
+
+  start();
+  fake.absent = true;
+  r = random16();
+  check("nothing on the bus: an error, not a hang", r == SE050_T1_ERR_BUS);
+  check("... after 9 tries of the write, 1 ms apart", fake.writes == 9 && fake.ms == 8);
+
+  start();
+  fake.write_nacks = 3;
+  check("writes refused three times: ok", random16() == SE050_T1_OK && t.stats.write_nacks == 3);
+
+  /* chaining of the answer */
+  start();
+  fake.chunk = 8;
+  {
+    uint8_t out[100];
+    int ok = 1;
+    r = se050_get_random(&t, out, 64, &sw);
+    for (i = 0; i < 64; i++) ok &= out[i] == (uint8_t) (0x10 + i);
+    check("an answer in blocks of 8 (70 bytes, 9 blocks): ok", r == SE050_T1_OK && ok);
+    check("... 8 R-blocks acknowledged them", fake.r_blocks_in == 8);
+    check("... with N(R) alternating 90 80 90", fake.pcb_in[1] == 0x90 && fake.pcb_in[2] == 0x80 && fake.pcb_in[3] == 0x90);
+    check("... and the next command is in step", random16() == SE050_T1_OK);
+  }
+  start();
+  fake.chunk = 8;
+  {
+    uint8_t out[100];
+    unsigned before;
+    /* the first block arrives whole; then damage the next one */
+    fake.busy_polls = 0;
+    r = se050_get_random(&t, out, 30, &sw);
+    check("chained answer: ok", r == SE050_T1_OK);
+    before = fake.resent;
+    fake.corrupt_out = 1;
+    r = se050_get_random(&t, out, 30, &sw);
+    check("chained answer with its first block damaged: ok after one resend", r == SE050_T1_OK && fake.resent == before + 1);
+  }
+  start();
+  fake.chunk = 8;
+  {
+    uint8_t out[300];
+    static const uint8_t cmd[13] = {0x80, 0x04, 0x00, 0x49, 0x00, 0x00, 0x04, 0x41, 0x02, 0x00, 0x40, 0x00, 0x00};
+    r = se050_t1_transceive(&t, cmd, 13, out, 20, &len);
+    check("chained answer larger than the buffer: SE050_T1_ERR_OVERFLOW", r == SE050_T1_ERR_OVERFLOW && len <= 20);
+    check("... and the next call resynchronises and works", random16() == SE050_T1_OK);
+  }
+}
+
+/* How many of the blocks the chip received had this PCB. */
+static unsigned count_pcb(uint8_t pcb) {
+  unsigned i, n = 0;
+
+  for (i = 0; i < fake.npcb_in; i++) n += fake.pcb_in[i] == pcb;
+  return n;
+}
+
+/* ---- found by review: what the first tests let through ------------------ */
+
+static void test_review(void) {
+  uint8_t data[300], cmd[254];
+  size_t len;
+  uint16_t sw;
+  int r;
+
+  /* the rule itself: the model notices a block that is not allowed */
+  {
+    static const uint8_t chip_reset[5] = {0x5a, 0xc6, 0x00, 0x00, 0x00};
+    static const uint8_t end_session[5] = {0x5a, 0xc5, 0x00, 0x00, 0x00};
+    uint8_t b[5];
+    struct i2c_bus bus;
+
+    start();
+    bus = fake_se050_bus(&fake);
+    memcpy(b, chip_reset, 5);
+    se050_t1_crc(b, 3, b + 3);
+    bus.write(bus.ctx, SE050_I2C_ADDR, b, 5);
+    memcpy(b, end_session, 5);
+    se050_t1_crc(b, 3, b + 3);
+    bus.write(bus.ctx, SE050_I2C_ADDR, b, 5);
+    check("the model counts S(chip reset) and S(end of session) as forbidden", fake.forbidden == 2);
+    {
+      /* DeleteAll: GetVersion's bytes with P2 2A */
+      static const uint8_t del[5] = {0x80, 0x04, 0x00, 0x2A, 0x00};
+      uint8_t f[10] = {0x5a, 0x00, 0x05};
+
+      memcpy(f + 3, del, 5);
+      se050_t1_crc(f, 8, f + 8);
+      bus.write(bus.ctx, SE050_I2C_ADDR, f, 10);
+      check("... and a command that is not one of the three", fake.forbidden == 3);
+      f[1] = 0x20; /* GetVersion itself, but with the M bit */
+      f[6] = 0x20;
+      se050_t1_crc(f, 8, f + 8);
+      bus.write(bus.ctx, SE050_I2C_ADDR, f, 10);
+      f[0] = 0x00; /* a block with a wrong CRC */
+      bus.write(bus.ctx, SE050_I2C_ADDR, f, 10);
+      check("... an I-block with the M bit, and a block with a wrong CRC", fake.forbidden == 5);
+    }
+    fake.forbidden = 0; /* these were the test's own */
+    fake.unknown_apdus = 0;
+  }
+
+  /* an R-block that does not plainly ask for the command again */
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x90; /* no error code: an acknowledgement, N(R) 1 */
+  r = random16();
+  check("an R-block that acknowledges instead of an answer: SE050_T1_ERR_PROTOCOL", r == SE050_T1_ERR_PROTOCOL);
+  check("... and the command was not sent again", fake.i_blocks_in == 1 && t.stats.resent == 0);
+  check("... the next call resynchronises and works", random16() == SE050_T1_OK && count_pcb(0xC0) == 1);
+
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x80; /* no error code, N(R) 0 */
+  check("the same with N(R) 0: not sent again either", random16() == SE050_T1_ERR_PROTOCOL && fake.i_blocks_in == 1);
+
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x91; /* a CRC error, but naming the next block, not this one */
+  check("an R-block with an error code and the other N(R): not sent again",
+        random16() == SE050_T1_ERR_PROTOCOL && fake.i_blocks_in == 1);
+
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x81; /* a CRC error naming this block */
+  check("an R-block with an error code and this block's N(R): sent again, ok",
+        random16() == SE050_T1_OK && fake.i_blocks_in == 2 && t.stats.resent == 1);
+
+  start();
+  random16();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x92; /* the second command has N(S) 1 */
+  check("on the second command the block to name is N(R) 1", random16() == SE050_T1_OK && t.stats.resent == 1);
+
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x81;
+  fake.r_instead_len = 1;
+  check("an R-block with an information field: SE050_T1_ERR_PROTOCOL", random16() == SE050_T1_ERR_PROTOCOL &&
+                                                                        fake.i_blocks_in == 1);
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x83;
+  check("an R-block with both error bits: SE050_T1_ERR_PROTOCOL", random16() == SE050_T1_ERR_PROTOCOL);
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x85;
+  check("an R-block with a reserved bit set: SE050_T1_ERR_PROTOCOL", random16() == SE050_T1_ERR_PROTOCOL);
+
+  /* an R-block from the chip when our last block was not the command: the
+   * chip has taken the command by then and names the next one */
+  start();
+  fake.wtx = 1;
+  fake.corrupt_in_nth = 2; /* the command arrives whole, our answer to WTX damaged */
+  r = random16();
+  check("our answer to WTX damaged at the chip: sent again, ok in the same call",
+        r == SE050_T1_OK && t.stats.resent == 1 && fake.i_blocks_in == 1 && fake.wtx_answers == 1 && fake.crc_errors_in == 1);
+  check("... the chip's R-block named the next command, not this one, and that is accepted there",
+        fake.pcb_in[1] == 0xE3 && fake.pcb_in[2] == 0xE3);
+  check("... and the link stays in step", random16() == SE050_T1_OK && count_pcb(0xC0) == 0);
+  start();
+  fake.chunk = 11;
+  fake.corrupt_in_nth = 2; /* our acknowledgement of the first chained block damaged */
+  r = random16();
+  check("our acknowledgement of a chained block damaged at the chip: sent again, ok",
+        r == SE050_T1_OK && t.stats.resent == 1 && fake.i_blocks_in == 1);
+  {
+    struct i2c_bus bus;
+    uint8_t x[2] = {0, 0};
+
+    start();
+    bus = fake_se050_bus(&fake);
+    bus.write_reg(bus.ctx, SE050_I2C_ADDR, 0x10, x, 2);
+    bus.read_reg(bus.ctx, SE050_I2C_ADDR, 0x10, x, 2);
+    check("the model counts a register transfer as forbidden", fake.forbidden == 2);
+    fake.forbidden = 0; /* the test's own */
+  }
+
+  /* an R-block with an information field in answer to an S request */
+  start();
+  fake.refuse_get_atr = true;
+  fake.s_r_len = 1;
+  check("GET ATR answered with an R-block that has an information field: SE050_T1_ERR_PROTOCOL, not sent again",
+        se050_t1_get_atr(&t, data, sizeof(data), &len) == SE050_T1_ERR_PROTOCOL && fake.s_blocks_in == 1);
+  start();
+  fake.refuse_get_atr = true;
+  check("GET ATR answered with a plain R-block: sent again until the retries are used up, then the soft reset",
+        se050_t1_get_atr(&t, data, sizeof(data), &len) == SE050_T1_ERR_CRC &&
+            fake.s_blocks_in == 1 + SE050_T1_RETRIES + 1 && fake.soft_resets_in == 1);
+
+  /* a failed S exchange leaves the link to be resynchronised */
+  start();
+  fake.mute = true;
+  check("RESYNCH with no answer fails", se050_t1_resync(&t) == SE050_T1_ERR_TIMEOUT);
+  fake.mute = false;
+  check("... and the next command resynchronises first", random16() == SE050_T1_OK && count_pcb(0xC0) == 2 &&
+                                                         fake.pcb_in[fake.npcb_in - 2] == 0xC0);
+  start();
+  fake.mute = true;
+  check("soft reset with no answer fails", se050_t1_soft_reset(&t, data, sizeof(data), &len) == SE050_T1_ERR_TIMEOUT);
+  fake.mute = false;
+  check("... and the next command resynchronises first", random16() == SE050_T1_OK && count_pcb(0xC0) == 1);
+  start();
+  fake.mute = true;
+  check("GET ATR with no answer fails", se050_t1_get_atr(&t, data, sizeof(data), &len) == SE050_T1_ERR_TIMEOUT);
+  fake.mute = false;
+  check("... and the next command resynchronises first", random16() == SE050_T1_OK && count_pcb(0xC0) == 1);
+
+  /* a resynchronisation is done once, not before every command after it */
+  start();
+  fake.corrupt_out = 100;
+  random16();
+  fake.corrupt_out = 0;
+  random16();
+  random16();
+  random16();
+  check("after used-up retries one soft reset is owed, and made once, before the next command only",
+        count_pcb(0xCF) == 1 + SE050_T1_RETRIES + 1 && count_pcb(0xC0) == 0 && fake.apdus == 4);
+
+  /* waiting time extensions */
+  start();
+  fake.wtx = 1;
+  fake.wtx_len = 2;
+  check("a WTX request with two bytes: SE050_T1_ERR_PROTOCOL, not answered",
+        random16() == SE050_T1_ERR_PROTOCOL && fake.wtx_answers == 0);
+  start();
+  fake.wtx_on_s = 2;
+  fake.wtx_mult = 7;
+  check("WTX before the answer to RESYNCH: answered, ok",
+        se050_t1_resync(&t) == SE050_T1_OK && fake.wtx_answers == 2 && fake.wtx_bad_answers == 0);
+  check("... and before GET ATR", se050_t1_get_atr(&t, data, sizeof(data), &len) == SE050_T1_OK && len == 35 &&
+                                    fake.wtx_answers == 4);
+
+  /* the longest command that fits one block */
+  start();
+  fake.any_apdu = true;
+  memset(cmd, 0x5c, sizeof(cmd));
+  r = se050_t1_transceive(&t, cmd, 254, data, sizeof(data), &len);
+  check("a command of 254 bytes goes in one block", r == SE050_T1_OK && fake.last_apdu_len == 254 &&
+                                                    !memcmp(fake.last_apdu, cmd, 254) && len == 2 && data[0] == 0x6D);
+
+  /* chained answers: an even number of blocks, and errors in several of them */
+  start();
+  fake.chunk = 11; /* the 20 bytes of GetRandom 16 in two blocks */
+  check("an answer in two blocks: ok", random16() == SE050_T1_OK && fake.r_blocks_in == 1);
+  check("... and the next two commands still fit the sequence", random16() == SE050_T1_OK && random16() == SE050_T1_OK &&
+                                                                fake.i_blocks_in == 3 && count_pcb(0xC0) == 0);
+  start();
+  fake.chunk = 4; /* five blocks */
+  fake.corrupt_each = true;
+  r = random16();
+  check("five chained blocks, each damaged once: ok, the errors are counted per block",
+        r == SE050_T1_OK && t.stats.bad_blocks == 5 && fake.resent == 5);
+  fake.corrupt_each = false;
+  check("... and the sequence still fits", random16() == SE050_T1_OK && count_pcb(0xC0) == 0);
+
+  /* an answer cut off in the middle of a chain */
+  start();
+  fake.chunk = 8;
+  {
+    uint8_t c[13];
+
+    se050_cmd_get_random(16, c);
+    r = se050_t1_transceive(&t, c, 13, data, 10, &len); /* room for the first block only */
+  }
+  check("an answer too large, with blocks still to come: SE050_T1_ERR_OVERFLOW", r == SE050_T1_ERR_OVERFLOW);
+  fake.chunk = 0;
+  check("... the next call sends RESYNCH before its command, and works",
+        random16() == SE050_T1_OK && count_pcb(0xC0) == 1 && fake.midchain_i_blocks == 0);
+
+  /* answers whose TLV does not hold what it says */
+  {
+    static const uint8_t lie_short[] = {0x41, 0x08, 7, 2, 0, 1, 2, 3, 4, 0x90, 0x00};       /* says 8, has 7 */
+    static const uint8_t lie_81[] = {0x41, 0x81, 0x90, 0x00};                               /* 81 and nothing */
+    static const uint8_t lie_82[] = {0x41, 0x82, 0x00, 0x90, 0x00};                         /* 82 and one byte */
+    static const uint8_t lie_82_long[] = {0x41, 0x82, 0x00, 0x08, 7, 2, 0, 1, 2, 3, 4, 0x90, 0x00};
+    static const uint8_t form_81[] = {0x41, 0x81, 0x07, 7, 2, 0, 1, 2, 3, 4, 0x90, 0x00};   /* a true 81 form */
+    static const uint8_t wrong_tag[] = {0x42, 0x07, 7, 2, 0, 1, 2, 3, 4, 0x90, 0x00};
+    static const uint8_t reserved_len[] = {0x41, 0x83, 0, 0, 7, 7, 2, 0, 1, 2, 3, 4, 0x90, 0x00};
+    static const uint8_t len_80[] = {0x41, 0x80, 7, 2, 0, 1, 2, 3, 4, 0x90, 0x00};          /* 80: no such form */
+    static const uint8_t no_sw[] = {0x90};
+#define RAW(a) (fake.raw_answer = (a), fake.raw_answer_len = sizeof(a))
+
+    start();
+    RAW(lie_short);
+    check("a TLV one byte longer than the answer: SE050_ERR_FORMAT",
+          se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT && len == 0);
+    RAW(lie_81);
+    check("a length of the form 81 with nothing after it: SE050_ERR_FORMAT",
+          se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    RAW(lie_82);
+    check("a length of the form 82 with one byte after it: SE050_ERR_FORMAT",
+          se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    RAW(lie_82_long);
+    check("the form 82 saying one byte more than there is: SE050_ERR_FORMAT",
+          se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    RAW(form_81);
+    check("a true length of the form 81: ok", se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK &&
+                                               len == 7 && data[6] == 4);
+    RAW(wrong_tag);
+    check("another tag: SE050_ERR_FORMAT", se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    RAW(reserved_len);
+    check("a length byte of 83: SE050_ERR_FORMAT", se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    RAW(len_80);
+    check("a length byte of 80: SE050_ERR_FORMAT", se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    {
+      /* 80 with 128 bytes really after it, so that taking 80 for a length would fit */
+      static uint8_t len_80_full[2 + 128 + 2] = {0x41, 0x80};
+      len_80_full[130] = 0x90;
+      RAW(len_80_full);
+      check("a length byte of 80 with 128 bytes after it: SE050_ERR_FORMAT",
+            se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    }
+    RAW(no_sw);
+    check("an answer of one byte, no status word: SE050_ERR_FORMAT",
+          se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    check("... and after all of those the link is still in step", random16() == SE050_T1_OK && count_pcb(0xC0) == 0);
+#undef RAW
+  }
+}
+
+/* ---- the five commands that look at objects -------------------------- */
+
+/* The headers (CLA, INS, P1, P2) this code may send, and nothing else. */
+static int header_allowed(const uint8_t *c) {
+  static const uint8_t ok[8][4] = {
+      {0x00, 0xA4, 0x04, 0x00}, /* SELECT */
+      {0x80, 0x04, 0x00, 0x20}, /* GetVersion */
+      {0x80, 0x04, 0x00, 0x49}, /* GetRandom */
+      {0x80, 0x02, 0x0B, 0x25}, /* ReadECCurveList */
+      {0x80, 0x04, 0x00, 0x22}, /* GetFreeMemory */
+      {0x80, 0x02, 0x00, 0x25}, /* ReadIDList */
+      {0x80, 0x04, 0x00, 0x27}, /* CheckObjectExists */
+      {0x80, 0x02, 0x00, 0x3B}, /* ReadAttributes */
+  };
+  int i;
+
+  if (c[1] == 0x01 || c[1] == 0x03) return 0;                  /* WRITE, CRYPTO */
+  if (c[1] == 0x04 && (c[3] == 0x28 || c[3] == 0x2A)) return 0; /* DeleteObject, DeleteAll */
+  for (i = 0; i < 8; i++)
+    if (!memcmp(c, ok[i], 4)) return 1;
+  return 0;
+}
+
+static uint32_t lcg = 12345;
+static uint32_t next_id(void) {
+  lcg = lcg * 1664525u + 1013904223u;
+  return lcg;
+}
+
+static void test_object_bytes(void) {
+  static const uint8_t curves[5] = {0x80, 0x02, 0x0B, 0x25, 0x00};
+  static const uint8_t mem[3][8] = {{0x80, 0x04, 0x00, 0x22, 0x03, 0x41, 0x01, 0x01},
+                                    {0x80, 0x04, 0x00, 0x22, 0x03, 0x41, 0x01, 0x02},
+                                    {0x80, 0x04, 0x00, 0x22, 0x03, 0x41, 0x01, 0x03}};
+  static const uint8_t list0[16] = {0x80, 0x02, 0x00, 0x25, 0x00, 0x00, 0x07, 0x41,
+                                    0x02, 0x00, 0x00, 0x42, 0x01, 0xFF, 0x00, 0x00};
+  static const uint8_t list1234[16] = {0x80, 0x02, 0x00, 0x25, 0x00, 0x00, 0x07, 0x41,
+                                       0x02, 0x12, 0x34, 0x42, 0x01, 0xFF, 0x00, 0x00};
+  static const uint8_t exists[11] = {0x80, 0x04, 0x00, 0x27, 0x06, 0x41, 0x04, 0x57, 0x41, 0x00, 0x01};
+  static const uint8_t attrs[11] = {0x80, 0x02, 0x00, 0x3B, 0x06, 0x41, 0x04, 0x7F, 0xFF, 0x02, 0x05};
+  uint8_t cmd[16], c13[13];
+  uint32_t ids[4], bytes;
+  bool or_more;
+  size_t n;
+  uint16_t sw;
+  unsigned i;
+  int ok, headers;
+  uint8_t more, result;
+
+  check("ReadECCurveList is exactly 80 02 0B 25 00", !memcmp(se050_cmd_read_ec_curve_list, curves, 5));
+  check("GetFreeMemory is exactly 80 04 00 22 03 41 01 and 01, 02, 03",
+        sizeof(se050_cmd_get_free_memory) == sizeof(mem) && !memcmp(se050_cmd_get_free_memory, mem, sizeof(mem)));
+  se050_cmd_read_id_list(0, cmd);
+  ok = !memcmp(cmd, list0, 16);
+  se050_cmd_read_id_list(0x1234, cmd);
+  check("ReadIDList at offsets 0 and 1234h is exactly 80 02 00 25 00 00 07 41 02 <offset> 42 01 FF 00 00",
+        ok && !memcmp(cmd, list1234, 16));
+  se050_cmd_check_object_exists(0x57410001, cmd);
+  check("CheckObjectExists 57410001 is exactly 80 04 00 27 06 41 04 57 41 00 01", !memcmp(cmd, exists, 11));
+  check("CheckObjectExists: P2 is 27h, not 28h (DeleteObject) and not 2Ah (DeleteAll)",
+        cmd[1] == 0x04 && cmd[3] == 0x27 && cmd[3] != 0x28 && cmd[3] != 0x2A);
+  se050_cmd_read_attributes(0x7FFF0205, cmd);
+  check("ReadAttributes 7FFF0205 is exactly 80 02 00 3B 06 41 04 7F FF 02 05", !memcmp(cmd, attrs, 11));
+
+  /* every value of the parameters leaves the rest of the bytes alone */
+  for (ok = 1, headers = 1, i = 0; i <= 0xFFFF; i++) {
+    se050_cmd_read_id_list((uint16_t) i, cmd);
+    ok &= !memcmp(cmd, list0, 9) && cmd[9] == (uint8_t) (i >> 8) && cmd[10] == (uint8_t) i && !memcmp(cmd + 11, list0 + 11, 5);
+    headers &= header_allowed(cmd);
+  }
+  check("ReadIDList at all 65536 offsets: only the offset changes", ok && headers);
+  {
+    static const uint32_t edge[] = {0, 1, 0x27, 0x28, 0x2A, 0x7FFF0205, 0x80000000, 0xFFFFFFFF, 0x28282828, 0x2A2A2A2A};
+
+    for (ok = 1, i = 0; i < 200000 + sizeof(edge) / sizeof(edge[0]); i++) {
+      uint32_t id = i < sizeof(edge) / sizeof(edge[0]) ? edge[i] : next_id();
+      uint8_t a[11];
+
+      se050_cmd_check_object_exists(id, cmd);
+      se050_cmd_read_attributes(id, a);
+      ok &= !memcmp(cmd, exists, 7) && !memcmp(a, attrs, 7) && cmd[7] == (uint8_t) (id >> 24) &&
+            cmd[8] == (uint8_t) (id >> 16) && cmd[9] == (uint8_t) (id >> 8) && cmd[10] == (uint8_t) id &&
+            !memcmp(cmd + 7, a + 7, 4);
+      headers &= header_allowed(cmd) && header_allowed(a);
+    }
+  }
+  check("CheckObjectExists and ReadAttributes for 200010 identifiers: only the identifier changes", ok);
+  for (i = 0; i <= 0xFFFF; i++) {
+    se050_cmd_get_random(i, c13);
+    headers &= header_allowed(c13);
+  }
+  headers &= header_allowed(se050_cmd_select) && header_allowed(se050_cmd_get_version) &&
+             header_allowed(se050_cmd_read_ec_curve_list) && header_allowed(se050_cmd_get_free_memory[0]) &&
+             header_allowed(se050_cmd_get_free_memory[1]) && header_allowed(se050_cmd_get_free_memory[2]);
+  check("every command any builder or constant gives has a header from the allowed list", headers);
+  {
+    static const uint8_t del_obj[4] = {0x80, 0x04, 0x00, 0x28}, del_all[4] = {0x80, 0x04, 0x00, 0x2A},
+                         write[4] = {0x80, 0x01, 0x01, 0x00}, crypto[4] = {0x80, 0x03, 0x0C, 0x09},
+                         read_type[4] = {0x80, 0x02, 0x00, 0x26};
+    check("... and that list refuses DeleteObject, DeleteAll, WRITE, CRYPTO and ReadType",
+          !header_allowed(del_obj) && !header_allowed(del_all) && !header_allowed(write) && !header_allowed(crypto) &&
+              !header_allowed(read_type));
+  }
+
+  /* memory types other than 1 to 3: nothing sent */
+  start();
+  check("GetFreeMemory of type 0, 4 and FFh: refused, nothing sent",
+        se050_get_free_memory(&t, 0, &bytes, &or_more, &sw) == SE050_T1_ERR_ARG &&
+            se050_get_free_memory(&t, 4, &bytes, &or_more, &sw) == SE050_T1_ERR_ARG &&
+            se050_get_free_memory(&t, 0xFF, &bytes, &or_more, &sw) == SE050_T1_ERR_ARG && fake.writes == 0);
+
+  /* the model's own rule notices near misses */
+  {
+    static const uint8_t bad[][12] = {
+        {11, 0x80, 0x04, 0x00, 0x28, 0x06, 0x41, 0x04, 0x57, 0x41, 0x00, 0x01}, /* DeleteObject */
+        {5, 0x80, 0x04, 0x00, 0x2A, 0x00},                                     /* DeleteAll */
+        {11, 0x80, 0x02, 0x00, 0x26, 0x06, 0x41, 0x04, 0x57, 0x41, 0x00, 0x01}, /* ReadType */
+        {11, 0x80, 0x01, 0x00, 0x27, 0x06, 0x41, 0x04, 0x57, 0x41, 0x00, 0x01}, /* INS WRITE */
+        {11, 0x80, 0x03, 0x00, 0x3B, 0x06, 0x41, 0x04, 0x57, 0x41, 0x00, 0x01}, /* INS CRYPTO */
+        {8, 0x80, 0x04, 0x00, 0x22, 0x03, 0x41, 0x01, 0x04},                   /* memory type 04 */
+        {5, 0x80, 0x02, 0x10, 0x25, 0x00},                                     /* ReadCryptoObjectList */
+        {11, 0x80, 0x04, 0x00, 0x27, 0x06, 0x41, 0x04, 0x57, 0x41, 0x00, 0x01}, /* placeholder: with an Le, below */
+    };
+    struct i2c_bus bus;
+    uint8_t f[40];
+    unsigned k;
+
+    start();
+    bus = fake_se050_bus(&fake);
+    for (k = 0; k < 8; k++) {
+      size_t len = bad[k][0];
+
+      f[0] = 0x5A;
+      f[1] = (uint8_t) ((k & 1) << 6);
+      memcpy(f + 3, bad[k] + 1, len);
+      if (k == 7) f[3 + len++] = 0x00; /* CheckObjectExists with an Le added */
+      f[2] = (uint8_t) len;
+      se050_t1_crc(f, 3 + len, f + 3 + len);
+      bus.write(bus.ctx, SE050_I2C_ADDR, f, 3 + len + 2);
+    }
+    {
+      /* ReadIDList with a filter other than FFh */
+      uint8_t c[16];
+
+      se050_cmd_read_id_list(0, c);
+      c[13] = 0x01;
+      f[0] = 0x5A;
+      f[1] = 0x00;
+      f[2] = 16;
+      memcpy(f + 3, c, 16);
+      se050_t1_crc(f, 19, f + 19);
+      bus.write(bus.ctx, SE050_I2C_ADDR, f, 21);
+    }
+    check("the model counts DeleteObject, DeleteAll, ReadType, INS 01 and 03, memory type 04, another P1, an "
+          "added Le and another filter as forbidden",
+          fake.forbidden == 9);
+    fake.forbidden = 0; /* the test's own */
+    fake.unknown_apdus = 0;
+  }
+
+  /* the normal paths */
+  start();
+  {
+    uint8_t data[64];
+    size_t len;
+
+    check("ReadECCurveList: ok, 17 bytes, P-256 (03h) set", se050_read_ec_curve_list(&t, data, sizeof(data), &len, &sw) == 0 &&
+                                                               sw == 0x9000 && len == 17 && data[2] == 0x02 && data[0] == 0x01);
+    check("... the chip got exactly 80 02 0B 25 00", fake.last_apdu_len == 5 && !memcmp(fake.last_apdu, curves, 5));
+    check("ReadECCurveList into 16 bytes: SE050_T1_ERR_OVERFLOW",
+          se050_read_ec_curve_list(&t, data, 16, &len, &sw) == SE050_T1_ERR_OVERFLOW && len == 0);
+  }
+  check("GetFreeMemory persistent: two bytes of 7FFFh read as 32768 or more",
+        se050_get_free_memory(&t, 1, &bytes, &or_more, &sw) == 0 && bytes == 32768 && or_more);
+  check("... the chip got exactly the command", fake.last_apdu_len == 8 && !memcmp(fake.last_apdu, mem[0], 8));
+  check("GetFreeMemory of the two transient types", se050_get_free_memory(&t, 2, &bytes, &or_more, &sw) == 0 && bytes == 0x0F00 &&
+                                                       !memcmp(fake.last_apdu, mem[1], 8) &&
+                                                       se050_get_free_memory(&t, 3, &bytes, &or_more, &sw) == 0 && bytes == 0x0E00 &&
+                                                       !memcmp(fake.last_apdu, mem[2], 8));
+  fake.free_mem_4 = true;
+  fake.free_mem[0] = 0x1234;
+  check("GetFreeMemory answered in four bytes: taken", se050_get_free_memory(&t, 1, &bytes, &or_more, &sw) == 0 &&
+                                                          bytes == 0x1234 && !or_more);
+  fake.free_mem[0] = 0x7FFF;
+  check("... four bytes of 00007FFFh: exactly 32767, not \"or more\"",
+        se050_get_free_memory(&t, 1, &bytes, &or_more, &sw) == 0 && bytes == 0x7FFF && !or_more);
+  fake.free_mem_4 = false;
+  fake.free_mem[0] = 0x7FFE;
+  check("... two bytes of 7FFEh: exactly 32766", se050_get_free_memory(&t, 1, &bytes, &or_more, &sw) == 0 &&
+                                                    bytes == 0x7FFE && !or_more);
+
+  check("ReadIDList: the three identifiers, no more",
+        se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == 0 && n == 3 && more == SE050_NO_MORE &&
+            ids[0] == 0x7FFF0201 && ids[1] == 0x7FFF0206 && ids[2] == 0x7FFF3001);
+  check("... the chip got exactly the command for offset 0", fake.last_apdu_len == 16 && !memcmp(fake.last_apdu, list0, 16));
+  fake.idlist_page = 2;
+  check("ReadIDList two at a time: 2 and more", se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == 0 && n == 2 &&
+                                                   more == SE050_MORE);
+  check("... then from offset 2: the third and no more",
+        se050_read_id_list(&t, 2, ids, 4, &n, &more, &sw) == 0 && n == 1 && more == SE050_NO_MORE && ids[0] == 0x7FFF3001 &&
+            fake.last_apdu[9] == 0x00 && fake.last_apdu[10] == 0x02);
+  fake.idlist_page = 0;
+  check("ReadIDList with room for 2 of 3: SE050_T1_ERR_OVERFLOW", se050_read_id_list(&t, 0, ids, 2, &n, &more, &sw) ==
+                                                                      SE050_T1_ERR_OVERFLOW && n == 0);
+
+  check("CheckObjectExists of a listed object: 01", se050_check_object_exists(&t, 0x7FFF0201, &result, &sw) == 0 &&
+                                                        result == SE050_RESULT_SUCCESS && sw == 0x9000);
+  check("CheckObjectExists 57410001: 02, and the chip got exactly the command",
+        se050_check_object_exists(&t, 0x57410001, &result, &sw) == 0 && result == SE050_RESULT_FAILURE &&
+            fake.last_apdu_len == 11 && !memcmp(fake.last_apdu, exists, 11));
+  {
+    uint8_t a[64];
+    size_t len;
+    struct se050_attributes at;
+
+    check("ReadAttributes of a listed object: 28 bytes",
+          se050_read_attributes(&t, 0x7FFF0206, a, sizeof(a), &len, &sw) == 0 && len == 28 && sw == 0x9000);
+    check("... the chip got exactly the command", fake.last_apdu_len == 11 && fake.last_apdu[3] == 0x3B &&
+                                                      fake.last_apdu[7] == 0x7F && fake.last_apdu[10] == 0x06);
+    check("... read as se050_apdu.h lays them out",
+          se050_parse_attributes(a, len, &at) == 0 && at.id == 0x7FFF0206 && at.type == 0x0B && at.auth == 0x01 &&
+              at.field2 == 0 && at.owner == 0 && at.field4 == 0 && at.policy_len == 9 && at.policy == a + 14 &&
+              at.policy[0] == 0x08 && at.policy[6] == 0x20 && at.origin == 0x03 && at.version == 1);
+    check("ReadAttributes into too small a buffer: SE050_T1_ERR_OVERFLOW",
+          se050_read_attributes(&t, 0x7FFF0206, a, 27, &len, &sw) == SE050_T1_ERR_OVERFLOW);
+    check("ReadAttributes of an object that is not there: the status word (6985 in this model)",
+          se050_read_attributes(&t, 0x57410001, a, sizeof(a), &len, &sw) == SE050_ERR_SW && sw == 0x6985 && len == 0);
+    fake.attr_tag = 0x42;
+    check("ReadAttributes answered with tag 42h ([NK]): SE050_ERR_FORMAT",
+          se050_read_attributes(&t, 0x7FFF0206, a, sizeof(a), &len, &sw) == SE050_ERR_FORMAT);
+    {
+      const uint8_t *raw = se050_last_answer(&len);
+      check("... and the answer is there to be shown", len == 30 && raw[0] == 0x42 && raw[1] == 28 && raw[2] == 0x7F);
+    }
+    fake.attr_tag = 0;
+    check("attributes of 18 bytes: SE050_ERR_FORMAT", se050_parse_attributes(a, 18, &at) == SE050_ERR_FORMAT);
+    check("attributes of 19 bytes: no policy, origin and version from the end",
+          se050_parse_attributes(a, 19, &at) == 0 && at.policy_len == 0 && at.origin == a[14] &&
+              at.version == ((uint32_t) a[15] << 24 | (uint32_t) a[16] << 16 | (uint32_t) a[17] << 8 | a[18]));
+  }
+  check("these went without a resynchronisation", count_pcb(0xC0) == 0);
+
+  /* long lists: chained answers, and one too large */
+  start();
+  for (i = 0; i < 250; i++) fake.ids[i] = 0x10000000 + i;
+  fake.nids = 250;
+  {
+    static uint32_t many[300];
+
+    ok = se050_read_id_list(&t, 0, many, 300, &n, &more, &sw) == 0 && n == 250;
+    for (i = 0; ok && i < 250; i++) ok &= many[i] == 0x10000000 + i;
+    check("ReadIDList of 250 (1006 bytes and the status word, in 4 chained blocks): ok", ok && fake.r_blocks_in == 3);
+    fake.ids[250] = 0x20000000;
+    fake.ids[251] = 0x20000001;
+    fake.ids[252] = 0x20000002;
+    fake.ids[253] = 0x20000003;
+    fake.ids[254] = 0x20000004;
+    fake.nids = 255;
+    check("ReadIDList of 255 (1028 bytes): SE050_T1_ERR_OVERFLOW", se050_read_id_list(&t, 0, many, 300, &n, &more, &sw) ==
+                                                                       SE050_T1_ERR_OVERFLOW);
+    check("... and the next command resynchronises first and works",
+          se050_check_object_exists(&t, 0x20000004, &result, &sw) == 0 && result == 1 && count_pcb(0xC0) == 1);
+  }
+
+  /* answers of odd forms */
+  {
+    static const uint8_t no_42[] = {0x41, 0x01, 0x01, 0x90, 0x00};
+    static const uint8_t more_2[] = {0x41, 0x02, 0x00, 0x01, 0x42, 0x00, 0x90, 0x00};
+    static const uint8_t ids_5[] = {0x41, 0x01, 0x01, 0x42, 0x05, 1, 2, 3, 4, 5, 0x90, 0x00};
+    static const uint8_t trailing[] = {0x41, 0x01, 0x01, 0x42, 0x04, 1, 2, 3, 4, 0x00, 0x90, 0x00};
+    static const uint8_t swapped[] = {0x42, 0x04, 1, 2, 3, 4, 0x41, 0x01, 0x01, 0x90, 0x00};
+    static const uint8_t short_42[] = {0x41, 0x01, 0x01, 0x42, 0x08, 1, 2, 3, 4, 0x90, 0x00};
+    static const uint8_t more_00[] = {0x41, 0x01, 0x00, 0x42, 0x04, 1, 2, 3, 4, 0x90, 0x00};
+    static const uint8_t long_form[] = {0x41, 0x82, 0x00, 0x01, 0x02, 0x42, 0x81, 0x04, 1, 2, 3, 4, 0x90, 0x00};
+    static const uint8_t empty[] = {0x90, 0x00};
+    static const uint8_t res_0[] = {0x41, 0x00, 0x90, 0x00};
+    static const uint8_t res_2[] = {0x41, 0x02, 0x01, 0x01, 0x90, 0x00};
+    static const uint8_t res_tail[] = {0x41, 0x01, 0x01, 0x41, 0x90, 0x00};
+    static const uint8_t res_tag[] = {0x42, 0x01, 0x01, 0x90, 0x00};
+    static const uint8_t mem_1[] = {0x41, 0x01, 0x10, 0x90, 0x00};
+    static const uint8_t mem_3[] = {0x41, 0x03, 0x00, 0x10, 0x00, 0x90, 0x00};
+    static const uint8_t mem_82[] = {0x41, 0x82, 0x00, 0x02, 0x10, 0x00, 0x90, 0x00};
+    static const uint8_t curves_tail[] = {0x41, 0x02, 0x01, 0x02, 0x00, 0x90, 0x00};
+    static const uint8_t curves_none[] = {0x41, 0x00, 0x90, 0x00};
+    static const uint8_t attr_cut[] = {0x43, 0x14, 0x7F, 0xFF, 0x02, 0x06, 0x90, 0x00};
+    uint8_t data[64];
+    size_t len;
+#define RAW(a) (fake.raw_answer = (a), fake.raw_answer_len = sizeof(a))
+
+    start();
+    RAW(no_42);
+    check("ReadIDList without tag 42h: SE050_ERR_FORMAT", se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == SE050_ERR_FORMAT);
+    RAW(more_2);
+    check("... with a more indicator of two bytes: SE050_ERR_FORMAT",
+          se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == SE050_ERR_FORMAT);
+    RAW(ids_5);
+    check("... with 5 bytes of identifiers: SE050_ERR_FORMAT",
+          se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == SE050_ERR_FORMAT && n == 0);
+    RAW(trailing);
+    check("... with a byte after the list: SE050_ERR_FORMAT",
+          se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == SE050_ERR_FORMAT);
+    RAW(swapped);
+    check("... with the tags the other way round: SE050_ERR_FORMAT",
+          se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == SE050_ERR_FORMAT);
+    RAW(short_42);
+    check("... with tag 42h saying 8 bytes and holding 4: SE050_ERR_FORMAT",
+          se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == SE050_ERR_FORMAT);
+    RAW(more_00);
+    check("... with more indicator 00: taken, and given back as 00 for the caller to judge",
+          se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == 0 && more == 0x00 && n == 1 && ids[0] == 0x01020304);
+    RAW(long_form);
+    check("... with lengths of the forms 82 and 81: taken",
+          se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == 0 && more == 0x02 && n == 1 && ids[0] == 0x01020304);
+    RAW(empty);
+    check("... with no data at all: SE050_ERR_FORMAT", se050_read_id_list(&t, 0, ids, 4, &n, &more, &sw) == SE050_ERR_FORMAT);
+    RAW(res_0);
+    check("CheckObjectExists with an empty result: SE050_ERR_FORMAT",
+          se050_check_object_exists(&t, 1, &result, &sw) == SE050_ERR_FORMAT);
+    RAW(res_2);
+    check("... with a result of two bytes: SE050_ERR_FORMAT", se050_check_object_exists(&t, 1, &result, &sw) == SE050_ERR_FORMAT);
+    RAW(res_tail);
+    check("... with a byte after it: SE050_ERR_FORMAT", se050_check_object_exists(&t, 1, &result, &sw) == SE050_ERR_FORMAT);
+    RAW(res_tag);
+    check("... with tag 42h: SE050_ERR_FORMAT", se050_check_object_exists(&t, 1, &result, &sw) == SE050_ERR_FORMAT);
+    RAW(empty);
+    check("... with no data at all: SE050_ERR_FORMAT", se050_check_object_exists(&t, 1, &result, &sw) == SE050_ERR_FORMAT);
+    RAW(mem_1);
+    check("GetFreeMemory of one byte: SE050_ERR_FORMAT", se050_get_free_memory(&t, 1, &bytes, &or_more, &sw) == SE050_ERR_FORMAT);
+    RAW(mem_3);
+    check("GetFreeMemory of three bytes: SE050_ERR_FORMAT", se050_get_free_memory(&t, 1, &bytes, &or_more, &sw) == SE050_ERR_FORMAT);
+    RAW(mem_82);
+    check("GetFreeMemory with the length as 82 00 02: taken",
+          se050_get_free_memory(&t, 1, &bytes, &or_more, &sw) == 0 && bytes == 0x1000);
+    RAW(curves_tail);
+    check("ReadECCurveList with a byte after tag 41h: SE050_ERR_FORMAT",
+          se050_read_ec_curve_list(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    RAW(curves_none);
+    check("ReadECCurveList with no curves: ok, none", se050_read_ec_curve_list(&t, data, sizeof(data), &len, &sw) == 0 && len == 0);
+    RAW(attr_cut);
+    check("ReadAttributes with tag 43h saying 20 bytes and holding 4: SE050_ERR_FORMAT",
+          se050_read_attributes(&t, 1, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT);
+    check("... and after all of those the link is still in step",
+          se050_check_object_exists(&t, 0x7FFF0201, &result, &sw) == 0 && result == 1 && count_pcb(0xC0) == 0);
+#undef RAW
+  }
+}
+
+static unsigned idle_calls;
+static uint32_t idle_last_ms, idle_max_gap;
+
+static void idle_hook(void *ctx) {
+  (void) ctx;
+  if (fake.ms - idle_last_ms > idle_max_gap) idle_max_gap = fake.ms - idle_last_ms;
+  idle_last_ms = fake.ms;
+  idle_calls++;
+}
+
+static unsigned count_i_blocks(void) {
+  unsigned i, n = 0;
+
+  for (i = 0; i < fake.npcb_in; i++)
+    if (!(fake.pcb_in[i] & 0x80)) n++;
+  return n;
+}
+
+/* Makes the chip refuse the next nack_count writes once a block with PCB
+ * nack_pcb has been read from it. */
+static uint8_t nack_pcb;
+static unsigned nack_count;
+
+static void nack_after(void *ctx, bool to_chip, const uint8_t *frame, size_t len) {
+  (void) ctx;
+  if (!to_chip && len >= 2 && frame[1] == nack_pcb) fake.write_nacks = nack_count;
+}
+
+static unsigned traced_out;
+static uint8_t traced_last;
+
+static void count_out(void *ctx, bool to_chip, const uint8_t *frame, size_t len) {
+  (void) ctx;
+  if (to_chip && len >= 2) traced_out++, traced_last = frame[1];
+}
+
+/* The points of the review of #82. */
+static void test_review_82(void) {
+  uint8_t atr[64];
+  size_t n;
+  unsigned i_before, s_before, cf_before;
+  int r;
+
+  /* 1: the block waiting time starts when the block has been written */
+  start();
+  fake.write_nacks = 8;
+  fake.hold_cmd_ms = 995;
+  check("#82 1: the command written at the ninth attempt, the answer 995 ms later: ok (BWT after the write)",
+        random16() == SE050_T1_OK && t.stats.write_nacks == 8 && fake.apdus == 1);
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x81; /* the chip asks for the command again */
+  fake.hold_cmd_ms = 995;
+  t.trace = nack_after;
+  nack_pcb = 0x81, nack_count = 8; /* the command sent again at the ninth attempt */
+  check("... and the command sent again at the ninth attempt, answered 995 ms later: ok",
+        random16() == SE050_T1_OK && t.stats.resent == 1 && t.stats.write_nacks == 8 && fake.apdus == 1);
+  t.trace = NULL;
+
+  /* 2: the answer to a WTX request read on the deadline gets all its write
+   * attempts. budget 1: the request is read as the deadline ends. */
+  start();
+  fake.wtx = 1;
+  t.trace = nack_after;
+  nack_pcb = 0xC3, nack_count = 2;
+  t.budget_ms = 1;
+  r = random16();
+  check("#82 2: a WTX request read at the deadline, its answer refused twice: answered at the third attempt",
+        r == SE050_T1_ERR_TIMEOUT && fake.wtx_answers == 1 && t.stats.wtx == 1 && t.stats.write_nacks == 2 &&
+            fake.ms <= 1 + 8);
+  t.trace = NULL;
+
+  /* 3: a soft reset of the caller's that uses up its retries stays owed */
+  start();
+  fake.corrupt_out = 100;
+  r = se050_t1_soft_reset(&t, atr, sizeof(atr), &n);
+  check("#82 3: se050_t1_soft_reset with its answer always damaged: SE050_T1_ERR_CRC, the reset owed",
+        r == SE050_T1_ERR_CRC && t.need_reset && t.desync);
+  fake.corrupt_out = 0;
+  s_before = fake.npcb_in;
+  check("... the next command makes the soft reset first, not RESYNCH, then runs",
+        random16() == SE050_T1_OK && fake.pcb_in[s_before] == 0xCF && count_pcb(0xC0) == 0 && !t.need_reset &&
+            fake.apdus == 1);
+
+  /* 4: RESYNCH and GET ATR also make an owed reset first */
+  start();
+  fake.corrupt_out = 100;
+  se050_t1_soft_reset(&t, atr, sizeof(atr), &n);
+  fake.corrupt_out = 0;
+  s_before = fake.npcb_in;
+  cf_before = fake.soft_resets_in;
+  r = se050_t1_resync(&t);
+  check("#82 4: se050_t1_resync with a soft reset owed: the reset first, then RESYNCH",
+        r == SE050_T1_OK && fake.npcb_in == s_before + 2 && fake.pcb_in[s_before] == 0xCF &&
+            fake.pcb_in[s_before + 1] == 0xC0 && fake.soft_resets_in == cf_before + 1 && !t.need_reset && !t.desync);
+  start();
+  fake.corrupt_out = 100;
+  se050_t1_soft_reset(&t, atr, sizeof(atr), &n);
+  fake.corrupt_out = 0;
+  s_before = fake.npcb_in;
+  r = se050_t1_get_atr(&t, atr, sizeof(atr), &n);
+  check("... se050_t1_get_atr likewise: the reset first, then GET ATR, and the ATR",
+        r == SE050_T1_OK && n > 0 && fake.npcb_in == s_before + 2 && fake.pcb_in[s_before] == 0xCF &&
+            fake.pcb_in[s_before + 1] == 0xC7 && !t.need_reset && !t.desync);
+  start();
+  fake.corrupt_out = 100;
+  se050_t1_soft_reset(&t, atr, sizeof(atr), &n);
+  fake.corrupt_out = 0;
+  fake.mute = true;
+  s_before = fake.npcb_in;
+  r = se050_t1_get_atr(&t, atr, sizeof(atr), &n);
+  check("... an owed reset not answered: GET ATR is not sent, the reset still owed",
+        r == SE050_T1_ERR_TIMEOUT && fake.pcb_in[s_before] == 0xCF && count_pcb(0xC7) == 0 && t.need_reset);
+
+  /* 5: a recovery that takes the last of the deadline: the command is not
+   * sent. busy_polls 2 and budget 3: the answer is read at 0 ms left. */
+  start();
+  fake.busy_polls = 2;
+  fake.corrupt_out = 11;
+  t.budget_ms = 33;
+  random16(); /* the retries used up with no time for the reset: it is owed */
+  i_before = count_i_blocks();
+  cf_before = fake.soft_resets_in;
+  t.budget_ms = 3;
+  r = random16();
+  check("#82 5: an owed soft reset answered at the deadline: SE050_T1_ERR_TIMEOUT, the command not sent",
+        r == SE050_T1_ERR_TIMEOUT && fake.soft_resets_in == cf_before + 1 && count_i_blocks() == i_before &&
+            fake.apdus == 1 && !t.need_reset && !t.desync);
+  check("... and the outcome is known: the command was not sent (#73)", !t.outcome_unknown);
+  t.budget_ms = SE050_T1_BUDGET_MS;
+  s_before = fake.s_blocks_in;
+  check("... the link is in step: the next command goes without RESYNCH or reset and runs",
+        random16() == SE050_T1_OK && fake.s_blocks_in == s_before && fake.apdus == 2);
+  start();
+  fake.hold_cmd_ms = 1500;
+  random16(); /* times out: the next call resynchronises */
+  fake.hold_cmd_ms = 0;
+  fake.busy_polls = 2;
+  i_before = count_i_blocks();
+  s_before = fake.s_blocks_in;
+  t.budget_ms = 3;
+  r = random16();
+  check("... a RESYNCH answered at the deadline: SE050_T1_ERR_TIMEOUT, the command not sent",
+        r == SE050_T1_ERR_TIMEOUT && fake.s_blocks_in == s_before + 1 && count_i_blocks() == i_before &&
+            !t.desync);
+
+  /* second round: no write attempt once the deadline has passed, but for
+   * the answer to a WTX request */
+  start();
+  fake.write_nacks = 3;
+  t.budget_ms = 3;
+  r = random16();
+  check("#82 round 2: the command refused 3 times as a 3 ms deadline runs out: not written a fourth time",
+        r == SE050_T1_ERR_TIMEOUT && fake.writes == 3 && fake.nacked_writes == 3 && fake.i_blocks_in == 0 &&
+            fake.apdus == 0);
+  start();
+  fake.corrupt_out = 100;
+  se050_t1_soft_reset(&t, atr, sizeof(atr), &n);
+  fake.corrupt_out = 0;
+  fake.busy_polls = 2;
+  t.budget_ms = 3;
+  s_before = fake.npcb_in;
+  r = se050_t1_resync(&t);
+  check("... an owed reset answered at the deadline: RESYNCH is not sent after it",
+        r == SE050_T1_ERR_TIMEOUT && fake.npcb_in == s_before + 1 && fake.pcb_in[s_before] == 0xCF &&
+            count_pcb(0xC0) == 0 && !t.need_reset);
+  start();
+  fake.corrupt_out = 100;
+  se050_t1_soft_reset(&t, atr, sizeof(atr), &n);
+  fake.corrupt_out = 0;
+  fake.busy_polls = 2;
+  t.budget_ms = 3;
+  s_before = fake.npcb_in;
+  r = se050_t1_get_atr(&t, atr, sizeof(atr), &n);
+  check("... nor GET ATR", r == SE050_T1_ERR_TIMEOUT && fake.npcb_in == s_before + 1 && count_pcb(0xC7) == 0);
+
+  /* third round: the trace shows only blocks whose writing was attempted */
+  start();
+  fake.corrupt_out = 100;
+  se050_t1_soft_reset(&t, atr, sizeof(atr), &n);
+  fake.corrupt_out = 0;
+  fake.busy_polls = 2;
+  t.budget_ms = 3;
+  traced_out = 0, traced_last = 0;
+  t.trace = count_out;
+  r = se050_t1_get_atr(&t, atr, sizeof(atr), &n);
+  t.trace = NULL;
+  check("#82 round 3: GET ATR not attempted after a reset that took the deadline is not traced either",
+        r == SE050_T1_ERR_TIMEOUT && traced_out == 1 && traced_last == 0xCF && count_pcb(0xC7) == 0);
+}
+
+static void test_um11225(void) {
+  int r;
+
+  /* 2.4.1: at most ten further attempts in succession, then S(interface
+   * soft reset request) */
+  start();
+  fake.corrupt_out = 10;
+  check("O: an answer damaged 10 times: ok at the tenth further attempt, no soft reset",
+        random16() == SE050_T1_OK && fake.r_blocks_in == 10 && fake.soft_resets_in == 0 && fake.apdus == 1);
+  start();
+  fake.corrupt_out = 11;
+  r = random16();
+  check("... damaged 11 times: SE050_T1_ERR_CRC after 10 R-blocks and one S(interface soft reset)",
+        r == SE050_T1_ERR_CRC && fake.r_blocks_in == 10 && fake.soft_resets_in == 1 && t.stats.soft_resets == 1 &&
+            fake.pcb_in[11] == 0xCF);
+  check("... the command went once and ran once, and was not sent after the reset",
+        count_i_blocks() == 1 && fake.apdus == 1);
+  check("... the reset was answered: numbers 0, nothing owed", !t.need_reset && !t.desync && t.ns == 0 && t.nr == 0);
+  check("... the next command needs no RESYNCH and goes as I(0)",
+        random16() == SE050_T1_OK && fake.npcb_in == 13 && fake.pcb_in[12] == 0x00 && count_pcb(0xC0) == 0);
+
+  /* the chip asks for the command again: R-blocks naming it */
+  start();
+  fake.r_instead = 10;
+  fake.r_instead_pcb = 0x81; /* N(R) 0: the command, CRC error */
+  check("R-blocks naming the command 10 times: sent again each time, ok at the eleventh, run once",
+        random16() == SE050_T1_OK && count_i_blocks() == 11 && fake.apdus == 1 && fake.soft_resets_in == 0);
+  start();
+  fake.r_instead = 11;
+  fake.r_instead_pcb = 0x81;
+  r = random16();
+  check("... 11 times: 1 + 10 sendings, then the soft reset, and the command never ran",
+        r == SE050_T1_ERR_CRC && count_i_blocks() == 11 && fake.apdus == 0 && fake.soft_resets_in == 1 &&
+            fake.pcb_in[11] == 0xCF);
+
+  /* the chip has the command: only R-blocks of ours go again, never the command */
+  start();
+  fake.wrong_seq = 100;
+  r = random16();
+  check("wrong N(S) without end: 10 R-blocks (82), the soft reset, SE050_T1_ERR_PROTOCOL; the command ran once",
+        r == SE050_T1_ERR_PROTOCOL && fake.r_blocks_in == 10 && fake.pcb_in[1] == 0x82 && fake.soft_resets_in == 1 &&
+            count_i_blocks() == 1 && fake.apdus == 1);
+  start();
+  fake.corrupt_in_nth = 2; /* our first R-block arrives damaged: the chip asks for it again */
+  fake.corrupt_out = 1;
+  r = random16();
+  /* The model answers our R-block with its own R-block again, not with
+   * its answer (what the chip does is not known; #73): only R-blocks go
+   * back and forth until the retries are used up. */
+  check("our R-block damaged at the chip: only R-blocks are sent again, then the soft reset; the command once",
+        r == SE050_T1_ERR_CRC && count_i_blocks() == 1 && fake.apdus == 1 && fake.soft_resets_in == 1);
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x91; /* names the next block: the chip claims to have the command */
+  check("an R-block naming another block after the command: SE050_T1_ERR_PROTOCOL at once, nothing sent again",
+        random16() == SE050_T1_ERR_PROTOCOL && count_i_blocks() == 1 && fake.soft_resets_in == 0 && t.stats.resent == 0);
+
+  /* "in succession": a block that moves on starts the count again */
+  start();
+  fake.chunk = 4;
+  fake.corrupt_each = true;
+  {
+    uint8_t out[100];
+    uint16_t sw;
+
+    r = se050_get_random(&t, out, 64, &sw);
+      check("17 chained blocks each damaged once (17 errors, none two in a row): ok, no soft reset",
+          r == SE050_T1_OK && t.stats.bad_blocks == 17 && fake.soft_resets_in == 0);
+  }
+  start();
+  fake.wtx = 1;
+  fake.corrupt_out = 6;      /* the WTX request damaged six times */
+  fake.corrupt_answer = 6;   /* then the answer six times: 12 errors, a WTX request between */
+  check("a WTX request between two runs of 6 damaged blocks starts the count again: ok, no soft reset",
+        random16() == SE050_T1_OK && fake.soft_resets_in == 0 && t.stats.wtx == 1 && t.stats.bad_blocks == 12);
+
+  /* the soft reset needs time; without it, it is owed to the next call */
+  start();
+  fake.busy_polls = 2;
+  fake.corrupt_out = 11;
+  t.budget_ms = 33;
+  r = random16();
+  check("retries used up as the deadline runs out: no time for the soft reset, it is owed",
+        r == SE050_T1_ERR_CRC && fake.soft_resets_in == 0 && t.need_reset);
+  t.budget_ms = SE050_T1_BUDGET_MS;
+  check("... the next call makes it first, then the command, which runs",
+        random16() == SE050_T1_OK && fake.soft_resets_in == 1 && fake.apdus == 2 && count_pcb(0xC0) == 0 && !t.need_reset);
+  start();
+  fake.corrupt_out = 100;
+  random16();
+  fake.corrupt_out = 0;
+  fake.mute = true;
+  check("an owed soft reset that is not answered: the next call fails, still owing it",
+        random16() == SE050_T1_ERR_TIMEOUT && t.need_reset && fake.apdus == 1);
+
+  /* G: every WTX request answered, multiplier x BWT */
+  start();
+  fake.wtx = 40;
+  fake.wtx_mult = 9;
+  check("40 waiting time extensions (more than the old cap of 32): ok", random16() == SE050_T1_OK);
+  check("... all 40 answered, the multiplier echoed", fake.wtx_answers == 40 && fake.wtx_bad_answers == 0 &&
+                                                          t.stats.wtx == 40 && fake.apdus == 1);
+  start();
+  fake.wtx = 1;
+  fake.wtx_mult = 3;
+  fake.hold_wtx_ms = 2500;
+  check("WTX x3, the chip busy for 2500 ms after the answer: ok (3 x BWT is 3000 ms)",
+        random16() == SE050_T1_OK && fake.ready_ms - fake.wtx_answer_ms[0] >= 2500);
+  start();
+  fake.wtx = 1;
+  fake.wtx_mult = 1;
+  fake.hold_wtx_ms = 1500;
+  r = random16();
+  check("WTX x1, busy for 1500 ms: SE050_T1_ERR_TIMEOUT one BWT after the answer",
+        r == SE050_T1_ERR_TIMEOUT && fake.ms - fake.wtx_answer_ms[0] >= 999 && fake.ms - fake.wtx_answer_ms[0] <= 1001);
+  start();
+  fake.wtx = 1;
+  fake.wtx_mult = 0;
+  fake.hold_wtx_ms = 500;
+  check("WTX x0: echoed as 0, given one BWT: ok", random16() == SE050_T1_OK && fake.wtx_bad_answers == 0);
+  start();
+  fake.hold_cmd_ms = 1500;
+  check("no WTX and no answer for 1500 ms: SE050_T1_ERR_TIMEOUT after one BWT",
+        random16() == SE050_T1_ERR_TIMEOUT && fake.ms >= 999 && fake.ms <= 1001);
+  start();
+  fake.hold_cmd_ms = 900;
+  check("... for 900 ms: ok", random16() == SE050_T1_OK);
+
+  /* a long but legitimate wait: within the deadline, idle() all along */
+  start();
+  idle_calls = 0, idle_last_ms = 0, idle_max_gap = 0;
+  t.idle = idle_hook;
+  fake.wtx = 5;
+  fake.wtx_mult = 2;
+  fake.hold_wtx_ms = 1500;
+  r = random16();
+  check("five WTX x2 of 1500 ms each (7.5 s): ok within the 10 s deadline", r == SE050_T1_OK && fake.ms >= 7500 &&
+                                                                              fake.ms < SE050_T1_BUDGET_MS);
+  check("... idle() called at least every 100 ms of waiting", idle_calls >= fake.ms / 100 - 1 && idle_max_gap <= 100);
+
+  /* the deadline */
+  start();
+  idle_calls = 0, idle_last_ms = 0, idle_max_gap = 0;
+  t.idle = idle_hook;
+  fake.wtx = 100000;
+  fake.hold_wtx_ms = 100;
+  r = random16();
+  check("WTX without end, 100 ms each: SE050_T1_ERR_TIMEOUT at the 10 s deadline",
+        r == SE050_T1_ERR_TIMEOUT && fake.ms >= SE050_T1_BUDGET_MS - 2 && fake.ms <= SE050_T1_BUDGET_MS);
+  check("... every request read was answered (about 100)",
+        fake.wtx_answers == t.stats.wtx && fake.wtx_answers >= 95 && fake.wtx_sent - fake.wtx_answers <= 1);
+  check("... idle() all along", idle_calls >= 99 && idle_max_gap <= 100);
+  fake.wtx = 0;
+  fake.hold_wtx_ms = 0;
+  {
+    unsigned s_before = fake.s_blocks_in, i_before = fake.i_blocks_in;
+
+    check("... and the next call resynchronises and works", random16() == SE050_T1_OK &&
+                                                              fake.s_blocks_in == s_before + 1 &&
+                                                              fake.i_blocks_in == i_before + 1);
+  }
+  /* a WTX request read on the deadline's last millisecond is answered:
+   * requests are read at 1, 101, 201 ms */
+  start();
+  fake.wtx = 100000;
+  fake.hold_wtx_ms = 100;
+  t.budget_ms = 201;
+  check("a WTX request read as the deadline ends is still answered, then SE050_T1_ERR_TIMEOUT",
+        random16() == SE050_T1_ERR_TIMEOUT && t.stats.wtx == 3 && fake.wtx_answers == 3);
+  start();
+  fake.wtx = 100000;
+  t.budget_ms = 50;
+  check("a deadline of 50 ms is kept too", random16() == SE050_T1_ERR_TIMEOUT && fake.ms <= 50);
+
+  test_review_82();
+
+  /* the soft reset is the only reset ever sent */
+  check("no block outside the allowed set so far (no C5, C6, DF, ...)", forbidden_total + fake.forbidden == 0);
+}
+
+/* ---- outcome unknown: #73 ---------------------------------------------- */
+
+/* GetRandom of 16 bytes, through se050_t1_transceive_once */
+static int once16(void) {
+  uint8_t cmd[13], rsp[64];
+  size_t len;
+
+  se050_cmd_get_random(16, cmd);
+  return se050_t1_transceive_once(&t, cmd, sizeof(cmd), rsp, sizeof(rsp), &len);
+}
+
+static void test_outcome(void) {
+  int r;
+
+  /* the sequence of #73: the command damaged at the chip, the chip's
+   * R-block about it damaged on the way back */
+  start();
+  fake.corrupt_in = 1;
+  fake.corrupt_out = 1;
+  r = once16();
+  check("#73: command and the chip's R-block both damaged: SE050_T1_ERR_UNKNOWN, cause SE050_T1_ERR_CRC",
+        r == SE050_T1_ERR_UNKNOWN && t.outcome_unknown && t.cause == SE050_T1_ERR_CRC);
+  check("... the command was written once and not again: the R-block naming it after one of ours is not taken as "
+        "proof (se050_t1.c, P)",
+        count_i_blocks() == 1 && fake.apdus == 0 && fake.soft_resets_in == 1);
+  check("... se050_t1_transceive gives the cause itself, and the same flag", (start(), fake.corrupt_in = 1,
+                                                                                fake.corrupt_out = 1, random16()) ==
+                                                                                   SE050_T1_ERR_CRC &&
+                                                                               t.outcome_unknown);
+  check("... and the next call is known again", random16() == SE050_T1_OK && !t.outcome_unknown && t.cause == 0);
+
+  /* the answer lost: the command ran, the caller cannot tell */
+  start();
+  fake.corrupt_out = 11;
+  r = once16();
+  check("an answer damaged 11 times: SE050_T1_ERR_UNKNOWN; the command ran once, and was not sent again",
+        r == SE050_T1_ERR_UNKNOWN && t.cause == SE050_T1_ERR_CRC && fake.apdus == 1 && count_i_blocks() == 1);
+  start();
+  fake.mute = true;
+  t.budget_ms = 200;
+  check("no answer at all: SE050_T1_ERR_UNKNOWN, cause SE050_T1_ERR_TIMEOUT",
+        once16() == SE050_T1_ERR_UNKNOWN && t.cause == SE050_T1_ERR_TIMEOUT);
+  start();
+  fake.wrong_seq = 100;
+  check("wrong N(S) without end: SE050_T1_ERR_UNKNOWN, cause SE050_T1_ERR_PROTOCOL, ran once",
+        once16() == SE050_T1_ERR_UNKNOWN && t.cause == SE050_T1_ERR_PROTOCOL && fake.apdus == 1);
+  start();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x91;
+  check("an R-block naming the next block: SE050_T1_ERR_UNKNOWN, cause SE050_T1_ERR_PROTOCOL",
+        once16() == SE050_T1_ERR_UNKNOWN && t.cause == SE050_T1_ERR_PROTOCOL);
+  start();
+  fake.mute_after = 1;
+  fake.chunk = 4;
+  {
+    uint8_t cmd[13], rsp[64];
+    size_t len;
+
+    se050_cmd_get_random(32, cmd);
+    r = se050_t1_transceive_once(&t, cmd, sizeof(cmd), rsp, sizeof(rsp), &len);
+  }
+  check("a chained answer cut off midway: SE050_T1_ERR_UNKNOWN", r == SE050_T1_ERR_UNKNOWN && fake.apdus == 1);
+
+  /* known outcomes */
+  start();
+  check("success: SE050_T1_OK, outcome known", once16() == SE050_T1_OK && !t.outcome_unknown);
+  start();
+  fake.write_nacks = 100;
+  r = once16();
+  check("the command never acknowledged: SE050_T1_ERR_UNKNOWN, cause SE050_T1_ERR_BUS (the bus cannot say at "
+        "which byte it was refused)",
+        r == SE050_T1_ERR_UNKNOWN && t.outcome_unknown && t.cause == SE050_T1_ERR_BUS && fake.apdus == 0);
+  start();
+  fake.absent = true;
+  t.budget_ms = 100;
+  r = once16();
+  check("no chip at all: a RESYNCH is not needed first, the command write fails: unknown too",
+        r == SE050_T1_ERR_UNKNOWN && t.cause == SE050_T1_ERR_BUS);
+
+  /* review of #84: an attempt reported as failed may have reached the chip,
+   * so the command of se050_t1_transceive_once is not written again */
+  start();
+  fake.write_nacks = 1;
+  r = once16();
+  check("#84: once, the command's write refused once: not written again; SE050_T1_ERR_UNKNOWN, cause SE050_T1_ERR_BUS",
+        r == SE050_T1_ERR_UNKNOWN && t.cause == SE050_T1_ERR_BUS && fake.writes == 1 && t.stats.write_nacks == 1 &&
+            fake.apdus == 0);
+  check("... and the next call resynchronises and works, the flag off again",
+        once16() == SE050_T1_OK && !t.once && count_pcb(0xC0) == 1 && fake.apdus == 1);
+  start();
+  fake.write_nacks = 1;
+  check("... se050_t1_transceive still writes it again: ok at the second attempt",
+        random16() == SE050_T1_OK && fake.writes == 2 && fake.apdus == 1);
+  start();
+  t.desync = true;
+  fake.write_nacks = 2;
+  check("... once, the RESYNCH before the command is still retried: ok",
+        once16() == SE050_T1_OK && t.stats.write_nacks == 2 && fake.apdus == 1);
+  start();
+  fake.oversize = true;
+  {
+    uint8_t cmd[13], rsp[20];
+    size_t len;
+
+    se050_cmd_get_random(16, cmd);
+    r = se050_t1_transceive_once(&t, cmd, sizeof(cmd), rsp, sizeof(rsp), &len);
+  }
+  check("an answer too large: SE050_T1_ERR_OVERFLOW, not unknown (the chip answered, so it ran)",
+        r == SE050_T1_ERR_OVERFLOW && !t.outcome_unknown && fake.apdus == 1);
+  start();
+  t.need_reset = true;
+  fake.mute = true;
+  t.budget_ms = 100;
+  r = once16();
+  check("an owed soft reset that fails: its error, not unknown, and the command not sent",
+        r == SE050_T1_ERR_TIMEOUT && !t.outcome_unknown && count_i_blocks() == 0);
+  start();
+  t.desync = true;
+  fake.mute = true;
+  t.budget_ms = 100;
+  r = once16();
+  check("a RESYNCH that fails: its error, not unknown, the command not sent",
+        r == SE050_T1_ERR_TIMEOUT && !t.outcome_unknown && count_i_blocks() == 0);
+  start();
+  fake.mute = true;
+  t.budget_ms = 100;
+  once16();
+  fake.mute = false;
+  {
+    uint8_t rsp[4];
+    size_t len;
+
+    r = se050_t1_transceive_once(&t, NULL, 0, rsp, sizeof(rsp), &len);
+  }
+  check("bad arguments after an unknown outcome: SE050_T1_ERR_ARG, the flag cleared",
+        r == SE050_T1_ERR_ARG && !t.outcome_unknown);
+  check("strerror names it", strstr(se050_t1_strerror(SE050_T1_ERR_UNKNOWN), "outcome unknown") != NULL);
+  check("no block outside the allowed set in these tests", forbidden_total + fake.forbidden == 0);
+}
+
+int main(void) {
+  test_crc();
+  test_init();
+  test_s_blocks();
+  test_commands();
+  test_faults();
+  test_um11225();
+  test_outcome();
+  test_review();
+  test_object_bytes();
+  reinit();
+  if (forbidden_total) printf("     the last block that was not allowed had PCB %02x\n", forbidden_last);
+  check("in all of the tests, no block outside the allowed list was written to the chip", forbidden_total == 0);
+  check("... and the model was sent no command it does not know", unknown_total == 0);
+  printf("%d checks, %d failures\n", checks, failures);
+  return failures != 0;
+}

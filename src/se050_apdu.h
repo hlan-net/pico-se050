@@ -1,0 +1,144 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * The commands of this library that only read, on top of the
+ * transport in se050_t1.h. All eight only read:
+ *
+ *   SELECT of the IoT applet   00 A4 04 00 10 <the applet's AID, 16 bytes> 00
+ *   GetVersion                 80 04 00 20 00
+ *   GetRandom of n bytes       80 04 00 49 00 00 04 41 02 <n, 2 bytes> 00 00
+ *   ReadECCurveList            80 02 0B 25 00
+ *   GetFreeMemory              80 04 00 22 03 41 01 <type: 01, 02 or 03>
+ *   ReadIDList                 80 02 00 25 00 00 07 41 02 <offset, 2 bytes> 42 01 FF 00 00
+ *   CheckObjectExists          80 04 00 27 06 41 04 <identifier, 4 bytes>
+ *   ReadAttributes             80 02 00 3B 06 41 04 <identifier, 4 bytes>
+ *
+ * Only the fields shown in angle brackets vary; CLA, INS, P1, P2 and the
+ * lengths are constants in se050_apdu.c. CheckObjectExists has P2 27h:
+ * under the same INS 04h, 28h is DeleteObject and 2Ah DeleteAll, and
+ * neither may ever be sent.
+ *
+ * The bytes, and where each comes from (two public implementations, and
+ * what the chip answered), are in se050_apdu.c and in docs/se050.md. Nothing here creates, changes or deletes anything on the
+ * chip, opens a session or authenticates; commands that do are kept out of
+ * this file on purpose, so that an image built with only these eight
+ * cannot change the chip.
+ *
+ * The answers share one buffer of SE050_RSP_MAX bytes inside se050_apdu.c,
+ * so these functions are not reentrant, as the transport is not.
+ */
+#ifndef SE050_APDU_H
+#define SE050_APDU_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "se050_t1.h"
+
+#define SE050_SW_OK 0x9000
+#define SE050_RANDOM_MAX 128 /* this code's limit per command; the answer then fits one block */
+#define SE050_RSP_MAX 1024   /* the largest answer taken, status word included; a longer one is SE050_T1_ERR_OVERFLOW */
+
+/* Values in the answers, as [P&T] se05x_enums.h and [NK] have them; see
+ * se050_apdu.c. */
+#define SE050_MEM_PERSISTENT         0x01
+#define SE050_MEM_TRANSIENT_RESET    0x02
+#define SE050_MEM_TRANSIENT_DESELECT 0x03
+#define SE050_RESULT_SUCCESS 0x01 /* CheckObjectExists: the object exists */
+#define SE050_RESULT_FAILURE 0x02 /* ... it does not */
+#define SE050_NO_MORE 0x01        /* ReadIDList: the list is complete */
+#define SE050_MORE    0x02        /* ... more identifiers follow */
+#define SE050_NOT_SET 0x01        /* SetIndicator, as in ReadECCurveList */
+#define SE050_SET     0x02
+
+enum {
+  /* in addition to the SE050_T1_ERR_* codes */
+  SE050_ERR_SW = -20,     /* the chip answered with a status word other than 9000; see *sw */
+  SE050_ERR_FORMAT = -21, /* an answer that does not have the expected form */
+};
+
+/* The exact command bytes, for reports and tests. */
+extern const uint8_t se050_cmd_select[22];
+extern const uint8_t se050_cmd_get_version[5];
+extern const uint8_t se050_cmd_read_ec_curve_list[5];
+/* GetFreeMemory, one per memory type: [SE050_MEM_PERSISTENT - 1] and so on. */
+extern const uint8_t se050_cmd_get_free_memory[3][8];
+
+/* SELECT the IoT applet. The answer's data (before the status word) goes to
+ * data; NXP's middleware reads it as the applet's version. *sw is the status word, or
+ * 0 if none came. */
+int se050_select(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uint16_t *sw);
+
+/* GetVersion: the contents of TLV tag 41h of the answer go to data. */
+int se050_get_version(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uint16_t *sw);
+
+/* GetRandom: exactly n bytes (1 to SE050_RANDOM_MAX) to out, or an error. */
+int se050_get_random(struct se050_t1 *t, uint8_t *out, size_t n, uint16_t *sw);
+
+/* ReadECCurveList: the contents of tag 41h to data, one SetIndicator byte
+ * per curve, for the curve identifiers from 01h up, in order (se050_apdu.c). */
+int se050_read_ec_curve_list(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uint16_t *sw);
+
+/* GetFreeMemory of one memory type (SE050_MEM_*; anything else is
+ * SE050_T1_ERR_ARG and nothing is sent). The answer's tag 41h holds two
+ * bytes on the SE050, four on the SE052 ([P&T]), and two bytes of 7FFFh
+ * are taken as a cap, 32768 or more (se050_apdu.c); both lengths are taken. That
+ * two-byte 7FFFh gives *bytes 32768 and *or_more true; any other answer,
+ * four bytes of 00007FFFh included, is exact and *or_more false. */
+int se050_get_free_memory(struct se050_t1 *t, uint8_t type, uint32_t *bytes, bool *or_more, uint16_t *sw);
+
+/* ReadIDList of all types (filter FFh) from offset, one command. The
+ * identifiers of tag 42h go to ids (at most cap of them; more is
+ * SE050_T1_ERR_OVERFLOW), their number to *n, the byte of tag 41h to *more
+ * as the chip sent it (SE050_MORE, SE050_NO_MORE, or something else, which
+ * the caller must not take for either). The caller asks again with offset
+ * equal to the number of identifiers so far. */
+int se050_read_id_list(struct se050_t1 *t, uint16_t offset, uint32_t *ids, size_t cap, size_t *n, uint8_t *more,
+                       uint16_t *sw);
+
+/* CheckObjectExists: the byte of tag 41h to *result as the chip sent it
+ * (SE050_RESULT_SUCCESS: exists; SE050_RESULT_FAILURE: does not). */
+int se050_check_object_exists(struct se050_t1 *t, uint32_t id, uint8_t *result, uint16_t *sw);
+
+/* ReadAttributes: the contents of tag 43h, the object's attributes, to
+ * data. [P&T] reads tag 43h for applet 7.2
+ * and later, 42h before; [NK] reads 42h. Only 43h is taken here. */
+int se050_read_attributes(struct se050_t1 *t, uint32_t id, uint8_t *data, size_t cap, size_t *len, uint16_t *sw);
+
+/* The attributes: the first 14 bytes as [NK] ObjectAttributes reads them,
+ * then the policy, then origin and version in the last five bytes. Only
+ * attributes without policy bytes have been seen on the part (19 bytes):
+ * keep the raw bytes alongside. */
+struct se050_attributes {
+  uint32_t id;
+  uint8_t type;         /* object type (class); [NK] SecureObjectType */
+  uint8_t auth;         /* authentication indicator, a SetIndicator: SE050_SET for an authentication object */
+  uint16_t field2;      /* authentication attempts counter ([NK]); other objects may use it otherwise */
+  uint32_t owner;       /* authentication object identifier ([NK]) */
+  uint16_t field4;      /* maximum authentication attempts ([NK]); likewise */
+  const uint8_t *policy; /* the policy set, as stored; may be empty */
+  size_t policy_len;
+  uint8_t origin;       /* 01 external, 02 internal, 03 provisioned by NXP ([NK] ORIGIN_*) */
+  uint32_t version;
+};
+
+/* Split attribute bytes into those fields: 14 fixed bytes, the policy,
+ * then origin and version (5 bytes). SE050_ERR_FORMAT if shorter than 19.
+ * The policy is not checked. */
+int se050_parse_attributes(const uint8_t *a, size_t len, struct se050_attributes *out);
+
+/* The commands that take a value, into cmd. The value goes into the
+ * payload only; the rest of the bytes are the constants listed above. */
+void se050_cmd_get_random(size_t n, uint8_t cmd[13]);
+void se050_cmd_read_id_list(uint16_t offset, uint8_t cmd[16]);
+void se050_cmd_check_object_exists(uint32_t id, uint8_t cmd[11]);
+void se050_cmd_read_attributes(uint32_t id, uint8_t cmd[11]);
+
+/* The data of the last answer (without its status word), as it came, for
+ * a report of an answer that did not have the expected form. Valid until
+ * the next command. */
+const uint8_t *se050_last_answer(size_t *len);
+
+const char *se050_strerror(int err);
+
+#endif

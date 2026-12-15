@@ -1,0 +1,122 @@
+# pico-se050
+
+A small C driver for the NXP EdgeLock SE050 secure element: the T=1 over
+I2C transport (UM11225) and the read-only commands of the IoT applet
+7.2. No heap, no vendor SDK, no RTOS: the application hands it an
+I2C bus as four function pointers, and it runs on any microcontroller.
+For the Raspberry Pi RP2040 and RP2350 that bus comes ready-made
+(`port/pico`), for the Pico SDK.
+
+It comes with a model of the chip's end of the protocol
+(`test/fake_se050.c`) that runs on the development machine, with faults
+switched on one at a time: damaged blocks, lost acknowledges, waiting time
+extensions, a chip that goes silent mid-command. The tests check every
+command byte for byte against it.
+
+**Status:** the transport and the eight commands below have run on an
+SE050E2 (OM-SE050ARD-E board). The model is written from the same sources
+as the code, so the tests show that the code does what it intends, not
+that the chip agrees; `docs/se050.md` says, point by point, what has been
+seen on a part and what has not.
+
+## What is here
+
+| File | What |
+|---|---|
+| `src/i2c_bus.h` | The bus the driver talks through. You implement it. |
+| `src/se050_t1.h`, `.c` | T=1 over I2C: framing, CRC, sequence numbers, chained answers, R-blocks, RESYNCH, GET ATR, soft reset, waiting time extensions, a bounded deadline per call, and telling a failure that leaves a command's fate unknown from one that does not. |
+| `src/se050_apdu.h`, `.c` | SELECT of the IoT applet, GetVersion, GetRandom, ReadECCurveList, GetFreeMemory, ReadIDList, CheckObjectExists, ReadAttributes. **All of them only read.** |
+| `port/pico/i2c_bus_pico.h`, `.c` | The bus on an RP2040 or RP2350 with the Pico SDK: either controller, any pins, every transfer with a timeout. |
+| `test/fake_se050.h`, `.c` | The model of the chip. It also checks every block written to it against the list of blocks that may reach a real part. |
+| `docs/se050.md` | The chip, the protocol and every command, with the source of each byte. |
+
+Not here (yet): commands that create, use or delete keys, sessions, SCP03,
+commands longer than one block (254 bytes). Commands that change the chip
+are kept out of this library on purpose until they have run on a part.
+
+**The I2C bus is not protected.** Anyone with access to the bus between the
+microcontroller and the SE050 can read and change what passes over it. Do
+not use GetRandom's output as key material, or rely on any answer, where
+the bus itself is not trusted.
+
+## Roadmap
+
+1. **Platform SCP03**: an encrypted and authenticated channel to the chip
+   (GlobalPlatform SCP03), so that the bus no longer has to be trusted.
+   Planned with the application's own keys, not the default platform
+   keys, which are published.
+2. **Key commands**: generate an EC P-256 key pair, read its public key,
+   sign a digest and delete the key, once they have run on a part.
+3. **Command chaining**, for commands longer than one block (254 bytes).
+
+## Using it
+
+With the Pico SDK:
+
+```cmake
+add_subdirectory(lib/pico-se050)
+target_link_libraries(app PRIVATE pico_se050 pico_se050_i2c)
+```
+
+```c
+#include "i2c_bus_pico.h"
+
+static const struct i2c_bus_pico cfg = {.i2c = i2c1, .sda = 2, .scl = 3, .pull_up = true};
+struct i2c_bus bus;
+i2c_bus_pico_init(&bus, &cfg);
+```
+
+With another toolchain, link `pico_se050` alone and give it your own bus:
+
+(or compile `src/se050_t1.c` and `src/se050_apdu.c` into your build with
+`src/` on the include path):
+
+```c
+#include "se050_apdu.h"
+
+/* your I2C, for your microcontroller */
+static int my_read_reg(void *ctx, uint8_t addr, uint8_t reg, uint8_t *buf, size_t len);
+static int my_write_reg(void *ctx, uint8_t addr, uint8_t reg, const uint8_t *buf, size_t len);
+static int my_read(void *ctx, uint8_t addr, uint8_t *buf, size_t len);
+static int my_write(void *ctx, uint8_t addr, const uint8_t *buf, size_t len);
+static void my_delay(void *ctx, uint32_t ms);
+
+struct i2c_bus bus = {.read_reg = my_read_reg, .write_reg = my_write_reg,
+                      .read = my_read, .write = my_write, .delay_ms = my_delay};
+struct se050_t1 t;
+uint8_t ver[16];
+size_t len;
+uint16_t sw;
+
+se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+if (se050_select(&t, ver, sizeof(ver), &len, &sw) == SE050_T1_OK && sw == 0x9000) {
+  /* ver holds the applet's VersionInfo */
+}
+```
+
+Set `t.idle` to feed a watchdog during long waits. Every call is bounded by
+`t.budget_ms`. The driver is single context and not reentrant.
+
+## Tests
+
+    make test
+
+builds and runs the tests twice, plainly and with
+`-fsanitize=address,undefined`. A C11 compiler is all it needs.
+
+Test names that carry an issue number (#73, #80, #82, #84) refer to the
+whoami-usb project, where the case was found.
+
+## Not affiliated
+
+pico-se050 is an independent project. It is not made, endorsed or supported
+by NXP Semiconductors or Raspberry Pi Ltd. EdgeLock and SE050 are
+trademarks of NXP; Raspberry Pi and Pico are trademarks of Raspberry Pi Ltd.
+
+## Licence
+
+Apache License 2.0, see `LICENSE` and `NOTICE`.
+
+No code from NXP's Plug & Trust middleware or from other implementations
+was copied; they were read, together with NXP's documents, as references
+for the protocol's facts, and each fact cites its source in the code.

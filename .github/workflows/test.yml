@@ -1,8 +1,20 @@
 name: test
 
+# Pushes to a pull request's branch are built by the pull_request event;
+# building them on push as well ran everything twice.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch makes the older run moot.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   host:

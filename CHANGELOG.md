@@ -28,6 +28,8 @@ The first release.
   tests that check every command byte for byte against it, plainly and
   with AddressSanitizer and UBSan.
 - A fuzzer for the transport and the parsing of answers (`fuzz/`).
+- `src/se050_version.h`: the version as `PICO_SE050_VERSION_MAJOR`,
+  `_MINOR`, `_PATCH` and `PICO_SE050_VERSION_STRING`.
 
 ### Known limitations
 
@@ -35,6 +37,10 @@ The first release.
   trusted. Do not use GetRandom's output as key material.
 - No commands that create, use or delete keys, and no commands longer
   than one block (254 bytes). See [ROADMAP.md](ROADMAP.md).
+- The commands of `se050_apdu.h` only read, but `se050_t1_transceive`
+  and `se050_t1_transceive_once` are public and send whatever command
+  they are given. The library does not stop an application from sending
+  one that changes the chip.
 - The last answer stays in the driver's receive buffers after a call; it
   is not zeroed.
 - `budget_ms` counts the waits between polls, not the time the bus

@@ -6,9 +6,9 @@ How a version of pico-se050 is numbered, prepared and published.
 
 Versions follow [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`,
 tagged as `vMAJOR.MINOR.PATCH` (for example `v0.1.0`). The public interface
-is what `src/i2c_bus.h`, `src/se050_t1.h`, `src/se050_apdu.h` and
-`port/pico/i2c_bus_pico.h` declare, and the CMake targets `pico_se050` and
-`pico_se050_i2c`.
+is what `src/i2c_bus.h`, `src/se050_t1.h`, `src/se050_apdu.h`,
+`src/se050_version.h` and `port/pico/i2c_bus_pico.h` declare, and the
+CMake targets `pico_se050` and `pico_se050_i2c`.
 
 While the version is 0.x:
 
@@ -20,8 +20,10 @@ While the version is 0.x:
 
 From 1.0.0 on, a break of the interface means a new MAJOR version.
 
-The version lives in one place in the code: `project(pico_se050 VERSION ...)`
-in `CMakeLists.txt`.
+The version lives in one place in the code: the three
+`PICO_SE050_VERSION_*` numbers in `src/se050_version.h`. `CMakeLists.txt`
+and the release workflow read it from there, and an application can print
+`PICO_SE050_VERSION_STRING`.
 
 ## What a release needs
 
@@ -29,10 +31,11 @@ A release is made from `main`, and only when:
 
 1. CI is green on the commit to be tagged.
 2. `make test` passes (plainly and with sanitizers), and the fuzzer has
-   run for at least a minute without findings (the release workflow does
-   both again).
-3. `CHANGELOG.md` has a section for the version, with the date, saying
-   what was added, changed and fixed, and the known limitations.
+   run for at least a minute without findings (CI does both on every
+   commit, and the release workflow again on the tag).
+3. `CHANGELOG.md` has a section for the version, with the date the tag
+   is pushed, saying what was added, changed and fixed, and the known
+   limitations.
 4. Everything new that reaches a real chip has run on a part, as
    `CONTRIBUTING.md` requires, and `docs/se050.md` says so. Say in the
    changelog which parts and boards the release was tried on.
@@ -42,11 +45,16 @@ A release is made from `main`, and only when:
 ## Steps
 
 1. Open a pull request that:
-   - sets the new version in `CMakeLists.txt`;
+   - sets the new version in `src/se050_version.h`;
    - moves the entries under `## [Unreleased]` in `CHANGELOG.md` to a new
      section `## [X.Y.Z] - YYYY-MM-DD`, and updates the links at the end of
      the file.
-2. Merge it once CI is green.
+
+   Changing the version starts a rehearsal of the `release` workflow on
+   the pull request: everything in step 4 except creating the release.
+   What would be attached is the artifact `release-X.Y.Z` of that run.
+2. Merge it once CI and the rehearsal are green. If the tag will be
+   pushed on a later day, correct the date in `CHANGELOG.md` first.
 3. Tag the merge commit on `main` and push the tag:
 
        git checkout main && git pull
@@ -55,17 +63,49 @@ A release is made from `main`, and only when:
 
 4. The tag starts the `release` workflow
    (`.github/workflows/release.yml`). It checks that the tag matches the
-   version in `CMakeLists.txt` and has a section in `CHANGELOG.md`, runs
-   the tests and the fuzzer, builds the `pico_info` example for `pico`
-   and `pico2`, and creates a **draft** GitHub release with the
-   changelog section as its notes. It attaches a source archive and the
-   example's `.uf2` files, with a `SHA256SUMS` file.
+   version in `src/se050_version.h`, is on `main` and has a section in
+   `CHANGELOG.md`, runs the jobs of CI (the tests, the fuzzer, the
+   `pico_info` example for `pico` and `pico2`), and creates a **draft**
+   GitHub release with the changelog section as its notes. It attaches a
+   source archive and the example's `.uf2` files, with a `SHA256SUMS`
+   file.
 5. Read the draft on GitHub (Releases), and publish it. Versions below
    1.0.0 are marked as pre-releases.
 
-A pushed tag is not moved or reused. If something is wrong after the tag
-was pushed, delete the draft release and the tag only while the release
-is still a draft; once published, fix it in the next PATCH version.
+## When something goes wrong
+
+The tag of a published release is never moved, deleted or reused. Until
+the release is published, the version has not gone out, and the tag may
+still be corrected:
+
+- The workflow failed for a reason outside the code (a runner, a
+  download): run it again from the Actions page. A second run replaces
+  the draft of the first.
+- The workflow failed, or the draft is wrong, and the fix is a change to
+  the repository: merge the fix to `main`, delete the draft release (if
+  there is one) and the tag, and tag the new commit on `main` with the
+  same version:
+
+      git push origin :refs/tags/vX.Y.Z
+      git tag -d vX.Y.Z
+
+  then step 3 again.
+- The release is already published: leave it and its tag as they are,
+  and fix the problem in the next PATCH version.
+
+## Repository settings
+
+Two settings on GitHub hold what the rules above only say, and are worth
+turning on once:
+
+- A tag ruleset for `v*` that restricts updates and deletions (Settings,
+  Rules, Rulesets). With it, deleting a tag of an unpublished release as
+  above needs someone who may bypass the ruleset.
+- Immutable releases (in the repository's settings), so that a published
+  release's tag and files cannot be changed afterwards.
+
+To try the release workflow without a tag, start it by hand from the
+Actions page ("Run workflow"): it runs as the rehearsal does.
 
 ## Security fixes
 

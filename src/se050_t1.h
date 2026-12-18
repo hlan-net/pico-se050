@@ -61,6 +61,7 @@
 #include <stdint.h>
 
 #include "i2c_bus.h"
+#include "se050_version.h"
 
 #define SE050_I2C_ADDR 0x48 /* docs/se050.md, "Interface"; seen on the bus */
 

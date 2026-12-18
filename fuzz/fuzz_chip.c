@@ -6,7 +6,7 @@
  * not read or write out of bounds, hang or crash. Also feeds the input to
  * se050_parse_attributes directly.
  *
- *   clang -g -O1 -fsanitize=fuzzer,address,undefined -Isrc \
+ *   clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
  *     -o build/fuzz_chip fuzz/fuzz_chip.c src/se050_t1.c src/se050_apdu.c
  *   build/fuzz_chip -max_total_time=60
  */

@@ -7,7 +7,7 @@
 # pico_se050_i2c is the i2c_bus for the RP2040/RP2350, defined only when
 # the Pico SDK is in the build (pico_sdk_init() called before this file).
 cmake_minimum_required(VERSION 3.13)
-project(pico_se050 C)
+project(pico_se050 VERSION 0.1.0 LANGUAGES C)
 
 add_library(pico_se050 STATIC
   src/se050_t1.c

@@ -102,13 +102,13 @@ jobs:
         run: |
           git archive --format=tar.gz --prefix="pico-se050-$VERSION/" \
             -o "out/pico-se050-$VERSION.tar.gz" HEAD
-          (cd out && sha256sum * > SHA256SUMS)
+          (cd out && sha256sum -- ./* > SHA256SUMS)
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           pre=""
-          case "$VERSION" in 0.*) pre="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" out/* --draft $pre \
+          case "$VERSION" in 0.*) pre="--prerelease" ;; *) ;; esac
+          gh release create "$GITHUB_REF_NAME" ./out/* --draft $pre \
             --verify-tag --title "pico-se050 $VERSION" --notes-file notes.md

@@ -41,7 +41,9 @@ the bus itself is not trusted.
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md).
+See [ROADMAP.md](ROADMAP.md). What changed in each version is in
+[CHANGELOG.md](CHANGELOG.md), and how a version is released in
+[RELEASING.md](RELEASING.md).
 
 ## Using it
 

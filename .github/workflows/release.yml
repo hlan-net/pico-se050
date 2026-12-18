@@ -32,7 +32,10 @@ jobs:
       - id: v
         name: Tag, se050_version.h and CHANGELOG.md agree
         run: |
-          part() { sed -n "s/^#define PICO_SE050_VERSION_$1 \([0-9][0-9]*\)$/\1/p" src/se050_version.h; }
+          part() {
+            local name="$1"
+            sed -n "s/^#define PICO_SE050_VERSION_$name \([0-9][0-9]*\)$/\1/p" src/se050_version.h
+          }
           version="$(part MAJOR).$(part MINOR).$(part PATCH)"
           if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::cannot read the version from src/se050_version.h (got '$version')"

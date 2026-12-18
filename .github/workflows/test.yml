@@ -2,10 +2,24 @@ name: test
 
 # Pushes to a pull request's branch are built by the pull_request event;
 # building them on push as well ran everything twice.
+# Changes that touch only documentation or licence text cannot break the
+# build, so they do not start a run.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - 'NOTICE'
+      - '.gitignore'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - 'NOTICE'
+      - '.gitignore'
   workflow_dispatch:
 
 # A newer push to the same branch makes the older run moot.

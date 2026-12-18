@@ -58,7 +58,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
           mkdir -p build/fuzz
-          clang -g -O1 -fsanitize=fuzzer,address,undefined -Isrc \
+          # -fno-sanitize-recover: undefined behaviour stops the run and
+          # leaves the input, where UBSan alone would print and go on.
+          clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
             -o build/fuzz_chip fuzz/fuzz_chip.c src/se050_t1.c src/se050_apdu.c
           build/fuzz_chip -max_total_time=60 -artifact_prefix=build/fuzz/
       - if: failure()
@@ -97,6 +99,10 @@ jobs:
               exit 1
             fi
             cmake --build build-$b -j4
+            if ! arm-none-eabi-nm build-$b/pico_se050_info.elf | grep -q ' stdio_usb_init$'; then
+              echo "::error::the $b image has no USB serial linked in"
+              exit 1
+            fi
             cp build-$b/pico_se050_info.uf2 out/pico_se050_info-$b.uf2
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

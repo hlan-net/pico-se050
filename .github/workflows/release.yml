@@ -52,7 +52,8 @@ jobs:
               exit 1
             fi
           fi
-          if ! grep -qF "## [$version] - " CHANGELOG.md; then
+          # At the start of a line, as the package job reads it.
+          if ! awk -v v="$version" 'index($0, "## [" v "] - ") == 1 { ok = 1; exit } END { exit !ok }' CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no section for $version"
             exit 1
           fi
@@ -124,12 +125,17 @@ jobs:
           tag="$GITHUB_REF_NAME"
           # A second run for the same tag replaces the draft of the first.
           # A published release is never touched.
-          if state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+          if state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>view.err); then
             if [ "$state" != true ]; then
               echo "::error::release $tag is already published"
               exit 1
             fi
             gh release delete "$tag" --yes
+          elif ! grep -qi "release not found" view.err; then
+            # Any other failure says nothing about whether a draft exists.
+            cat view.err
+            echo "::error::could not find out whether release $tag exists"
+            exit 1
           fi
           args=(--draft --verify-tag --title "pico-se050 $VERSION" --notes-file notes.md)
           case "$VERSION" in

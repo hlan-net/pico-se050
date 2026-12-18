@@ -8,14 +8,18 @@
 # the Pico SDK is in the build (pico_sdk_init() called before this file).
 cmake_minimum_required(VERSION 3.13)
 
-# The version is written in src/se050_version.h alone; read it from there.
-file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/src/se050_version.h _pico_se050_version
-     REGEX "^#define PICO_SE050_VERSION_(MAJOR|MINOR|PATCH) [0-9]+$")
-string(REGEX REPLACE "#define [A-Z0-9_]+ ([0-9]+)" "\\1" _pico_se050_version "${_pico_se050_version}")
-list(LENGTH _pico_se050_version _pico_se050_version_parts)
-if(NOT _pico_se050_version_parts EQUAL 3)
-  message(FATAL_ERROR "pico-se050: cannot read the version from src/se050_version.h")
-endif()
+# The version is written in src/se050_version.h alone; read it from there,
+# and configure again when that file changes.
+set(_pico_se050_version_h ${CMAKE_CURRENT_LIST_DIR}/src/se050_version.h)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_pico_se050_version_h})
+set(_pico_se050_version "")
+foreach(_part MAJOR MINOR PATCH)
+  file(STRINGS ${_pico_se050_version_h} _line REGEX "^#define PICO_SE050_VERSION_${_part} [0-9]+$")
+  if(NOT _line MATCHES "^#define PICO_SE050_VERSION_${_part} ([0-9]+)$")
+    message(FATAL_ERROR "pico-se050: cannot read PICO_SE050_VERSION_${_part} from src/se050_version.h")
+  endif()
+  list(APPEND _pico_se050_version ${CMAKE_MATCH_1})
+endforeach()
 string(REPLACE ";" "." _pico_se050_version "${_pico_se050_version}")
 project(pico_se050 VERSION ${_pico_se050_version} LANGUAGES C)
 message(STATUS "pico-se050 ${PROJECT_VERSION}")

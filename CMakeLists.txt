@@ -7,7 +7,18 @@
 # pico_se050_i2c is the i2c_bus for the RP2040/RP2350, defined only when
 # the Pico SDK is in the build (pico_sdk_init() called before this file).
 cmake_minimum_required(VERSION 3.13)
-project(pico_se050 VERSION 0.1.0 LANGUAGES C)
+
+# The version is written in src/se050_version.h alone; read it from there.
+file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/src/se050_version.h _pico_se050_version
+     REGEX "^#define PICO_SE050_VERSION_(MAJOR|MINOR|PATCH) [0-9]+$")
+string(REGEX REPLACE "#define [A-Z0-9_]+ ([0-9]+)" "\\1" _pico_se050_version "${_pico_se050_version}")
+list(LENGTH _pico_se050_version _pico_se050_version_parts)
+if(NOT _pico_se050_version_parts EQUAL 3)
+  message(FATAL_ERROR "pico-se050: cannot read the version from src/se050_version.h")
+endif()
+string(REPLACE ";" "." _pico_se050_version "${_pico_se050_version}")
+project(pico_se050 VERSION ${_pico_se050_version} LANGUAGES C)
+message(STATUS "pico-se050 ${PROJECT_VERSION}")
 
 add_library(pico_se050 STATIC
   src/se050_t1.c

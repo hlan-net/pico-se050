@@ -4,6 +4,8 @@ name: test
 # building them on push as well ran everything twice.
 # Changes that touch only documentation or licence text cannot break the
 # build, so they do not start a run.
+# The release workflow calls this one (workflow_call), so that a release
+# is tested by the same jobs as every other commit.
 on:
   push:
     branches: [main]
@@ -21,15 +23,21 @@ on:
       - 'NOTICE'
       - '.gitignore'
   workflow_dispatch:
+  workflow_call:
 
-# A newer push to the same branch makes the older run moot.
+# A newer push to the same branch makes the older run moot. When the
+# release workflow calls this one, github.workflow is "release", so its
+# run and this workflow's own run of the same commit do not cancel each
+# other.
 concurrency:
-  group: test-${{ github.ref }}
+  group: ${{ github.workflow }}-test-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
+# The actions are pinned to a commit, with the version it belongs to
+# beside it: a tag can be moved, a commit cannot.
 jobs:
   host:
     runs-on: ubuntu-latest
@@ -37,22 +45,62 @@ jobs:
       matrix:
         cc: [gcc, clang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make test CC=${{ matrix.cc }}
   cmake:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cmake -S . -B build-cmake && cmake --build build-cmake
-  pico:
+  fuzz:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
-      - run: git clone --depth 1 --branch 2.3.1 https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
+          mkdir -p build/fuzz
+          clang -g -O1 -fsanitize=fuzzer,address,undefined -Isrc \
+            -o build/fuzz_chip fuzz/fuzz_chip.c src/se050_t1.c src/se050_apdu.c
+          build/fuzz_chip -max_total_time=60 -artifact_prefix=build/fuzz/
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-findings
+          path: build/fuzz/
+          if-no-files-found: ignore
+  pico:
+    runs-on: ubuntu-latest
+    env:
+      PICO_SDK_TAG: 2.3.1
+      PICO_SDK_COMMIT: 079c6f39023649b154152db30f1d781e884879bc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Pico SDK, with TinyUSB for the example's USB serial
+        run: |
+          git clone --depth 1 --branch "$PICO_SDK_TAG" https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+          got=$(git -C "$RUNNER_TEMP/pico-sdk" rev-parse HEAD)
+          if [ "$got" != "$PICO_SDK_COMMIT" ]; then
+            echo "::error::pico-sdk $PICO_SDK_TAG is at $got, expected $PICO_SDK_COMMIT"
+            exit 1
+          fi
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1 lib/tinyusb
+      - name: Build examples/pico_info for pico and pico2
+        run: |
           export PICO_SDK_PATH="$RUNNER_TEMP/pico-sdk"
+          mkdir -p out
           for b in pico pico2; do
-            cmake -S examples/pico_info -B build-$b -DPICO_BOARD=$b
+            cmake -S examples/pico_info -B build-$b -DPICO_BOARD=$b 2>&1 | tee configure-$b.log
+            # Without TinyUSB the SDK only warns and builds an image that
+            # prints nothing: the example writes to USB serial alone.
+            if grep -q "USB support will be unavailable" configure-$b.log; then
+              echo "::error::the $b image would be built without USB serial"
+              exit 1
+            fi
             cmake --build build-$b -j4
+            cp build-$b/pico_se050_info.uf2 out/pico_se050_info-$b.uf2
           done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uf2
+          path: out/
+          retention-days: 7

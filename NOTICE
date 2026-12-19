@@ -1,5 +1,5 @@
 pico-se050
 Copyright 2026 The pico-se050 authors
 
-This product was developed as part of the whoami-usb project
-(https://github.com/hlan-net/whoami-usb).
+This product was developed as part of the whoami-usb project,
+from which it was taken out as a library of its own.

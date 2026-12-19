@@ -98,6 +98,8 @@ struct se050_t1_stats {
   uint32_t waited_ms;    /* delays asked of the bus */
 };
 
+struct se050_scp03;
+
 struct se050_t1 {
   struct i2c_bus bus;
   uint8_t addr;
@@ -126,6 +128,10 @@ struct se050_t1 {
    * was refused. See se050_t1.c, P. */
   bool outcome_unknown;
   int cause; /* with outcome_unknown: the error that ended the call */
+  /* The Platform SCP03 channel the commands of se050_apdu.h go through,
+   * set by se050_scp03_open and cleared by se050_scp03_close (se050_scp03.h);
+   * NULL: in the clear. The transport itself does not look at it. */
+  struct se050_scp03 *scp03;
 
   /* internal */
   uint32_t left_ms;

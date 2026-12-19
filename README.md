@@ -27,18 +27,25 @@ seen on a part and what has not.
 | `src/se050_t1.h`, `.c` | T=1 over I2C: framing, CRC, sequence numbers, chained answers, R-blocks, RESYNCH, GET ATR, soft reset, waiting time extensions, a bounded deadline per call, and telling a failure that leaves a command's fate unknown from one that does not. |
 | `src/se050_version.h` | The version of the library, as macros. |
 | `src/se050_apdu.h`, `.c` | SELECT of the IoT applet, GetVersion, GetRandom, ReadECCurveList, GetFreeMemory, ReadIDList, CheckObjectExists, ReadAttributes. **All of them only read.** |
+| `src/se050_scp03.h`, `.c` | Platform SCP03: a channel to the chip that is encrypted and authenticated both ways, which the commands above then go through. **Not yet run on a part.** |
+| `src/se050_aes.h`, `.c` | AES-128 and AES-CMAC for SCP03, without a lookup that depends on a secret. |
 | `port/pico/i2c_bus_pico.h`, `.c` | The bus on an RP2040 or RP2350 with the Pico SDK: either controller, any pins, every transfer with a timeout. |
 | `test/fake_se050.h`, `.c` | The model of the chip. It also checks every block written to it against the list of blocks that may reach a real part. |
 | `docs/se050.md` | The chip, the protocol and every command, with the source of each byte. |
 
-Not here (yet): commands that create, use or delete keys, sessions, SCP03,
-commands longer than one block (254 bytes). Commands that change the chip
+Not here (yet): commands that create, use or delete keys, applet
+sessions, changing the SCP03 keys (PUT KEY), commands longer than one
+block (254 bytes). Commands that change the chip
 are kept out of this library on purpose until they have run on a part.
 
-**The I2C bus is not protected.** Anyone with access to the bus between the
-microcontroller and the SE050 can read and change what passes over it. Do
-not use GetRandom's output as key material, or rely on any answer, where
-the bus itself is not trusted.
+**The I2C bus is not protected** unless a Platform SCP03 channel is open.
+Without it, anyone with access to the bus between the microcontroller and
+the SE050 can read and change what passes over it: do not use GetRandom's
+output as key material, or rely on any answer, where the bus itself is
+not trusted. The channel (`se050_scp03.h`) protects commands and answers
+with the chip's platform keys; it protects nothing with the default keys
+NXP publishes, and it has not yet run on a part (`docs/se050.md`,
+"Platform SCP03").
 
 ## Roadmap
 
@@ -65,8 +72,8 @@ i2c_bus_pico_init(&bus, &cfg);
 
 With another toolchain, link `pico_se050` alone and give it your own bus:
 
-(or compile `src/se050_t1.c` and `src/se050_apdu.c` into your build with
-`src/` on the include path):
+(or compile the four files `src/*.c` into your build with `src/` on the
+include path):
 
 ```c
 #include "se050_apdu.h"
@@ -90,6 +97,22 @@ if (se050_select(&t, ver, sizeof(ver), &len, &sw) == SE050_T1_OK && sw == 0x9000
   /* ver holds the applet's VersionInfo */
 }
 ```
+
+Through a Platform SCP03 channel, with the application's own keys and 8
+random bytes of its own for the host challenge:
+
+```c
+#include "se050_scp03.h"
+
+struct se050_scp03 scp;
+if (se050_scp03_open(&t, &scp, &keys, host_challenge, &sw) == SE050_T1_OK) {
+  /* se050_get_random and the others now go through the channel */
+}
+se050_scp03_close(&t, &scp);
+```
+
+`examples/pico_scp03` does this on a Pico with the SE050E's published
+default keys, to try the channel on a part.
 
 Set `t.idle` to feed a watchdog during long waits. Every call is bounded by
 `t.budget_ms`. The driver is single context and not reentrant.

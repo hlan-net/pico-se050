@@ -95,6 +95,8 @@ jobs:
         run: |
           test -s out/pico_se050_info-pico.uf2
           test -s out/pico_se050_info-pico2.uf2
+          test -s out/pico_se050_scp03-pico.uf2
+          test -s out/pico_se050_scp03-pico2.uf2
           git archive --format=tar.gz --prefix="pico-se050-$VERSION/" \
             -o "out/pico-se050-$VERSION.tar.gz" HEAD
           (cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)

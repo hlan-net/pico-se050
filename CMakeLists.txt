@@ -27,6 +27,8 @@ message(STATUS "pico-se050 ${PROJECT_VERSION}")
 add_library(pico_se050 STATIC
   src/se050_t1.c
   src/se050_apdu.c
+  src/se050_aes.c
+  src/se050_scp03.c
 )
 target_include_directories(pico_se050 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(pico_se050 PRIVATE -Wall -Wextra)

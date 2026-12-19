@@ -34,6 +34,12 @@ void fake_se050_init(struct fake_se050 *f) {
   f->free_mem[0] = 0x7FFF;
   f->free_mem[1] = 0x0F00;
   f->free_mem[2] = 0x0E00;
+  for (int k = 0; k < 16; k++) {
+    f->scp_enc[k] = (uint8_t) (0x40 + k); /* the keys of test/scp03_vectors.py */
+    f->scp_mac[k] = (uint8_t) (0x50 + k);
+  }
+  f->scp_kvn = 0x0B;
+  for (int k = 0; k < 8; k++) f->scp_card_challenge[k] = (uint8_t) (0xA1 + k);
 }
 
 void fake_se050_power_cycle(struct fake_se050 *f) {
@@ -48,6 +54,7 @@ void fake_se050_power_cycle(struct fake_se050 *f) {
   f->ready_at = f->ms;
   f->mute = false;
   f->mute_after = f->mute_before = 0;
+  f->scp_open = f->scp_pending = false; /* the channel does not outlive the power */
 }
 
 /* Put a block on the way out; the faults apply to this sending only, and
@@ -120,6 +127,139 @@ static bool is_read_only(const uint8_t *c, size_t n) {
   return false;
 }
 
+/* ---- Platform SCP03, the chip's end ------------------------------------ */
+
+static void scp_kdf(const struct se050_aes *k, uint8_t constant, uint16_t bits, const uint8_t ctx[16], uint8_t out[16]) {
+  uint8_t in[32] = {0};
+  struct se050_cmac c;
+
+  in[11] = constant;
+  in[13] = (uint8_t) (bits >> 8);
+  in[14] = (uint8_t) bits;
+  in[15] = 1;
+  memcpy(in + 16, ctx, 16);
+  se050_cmac_init(&c, k);
+  se050_cmac_update(&c, in, 32);
+  se050_cmac_final(&c, out);
+}
+
+static void scp_key(const uint8_t key[16], uint8_t constant, const uint8_t ctx[16], struct se050_aes *out) {
+  struct se050_aes k;
+  uint8_t s[16];
+
+  se050_aes_init(&k, key);
+  scp_kdf(&k, constant, 128, ctx, s);
+  se050_aes_init(out, s);
+}
+
+static bool scp_every(const struct fake_se050 *f) {
+  return f->version[0] > 4 || (f->version[0] == 4 && f->version[1] >= 3);
+}
+
+static void scp_icv(const struct fake_se050 *f, const uint8_t counter[16], bool answer, uint8_t icv[16]) {
+  uint8_t b[16];
+
+  memcpy(b, counter, 16);
+  if (answer) b[0] = 0x80;
+  se050_aes_encrypt(&f->scp_s_enc, b, icv);
+}
+
+/* A command in the channel: its MAC checked under the chaining value the
+ * chip holds, its data decrypted, and the command written as it is in the
+ * clear (se050_apdu.c) into plain. Changes nothing: mcv and counter get
+ * the values the chip keeps if it takes the command. */
+static bool scp_unwrap(const struct fake_se050 *f, const uint8_t *b, size_t n, uint8_t *plain, size_t *plen,
+                       uint8_t mcv[16], uint8_t counter[16]) {
+  size_t hl, lc, elen, i, k, dlen;
+  bool le = false;
+  uint8_t mac[16], icv[16], d[256];
+  struct se050_cmac c;
+
+  if (!f->scp_open || n < 13 || b[0] != 0x84) return false;
+  if (b[4] != 0) {
+    hl = 5;
+    lc = b[4];
+    if (n != hl + lc) return false;
+  } else {
+    hl = 7;
+    lc = (size_t) b[5] << 8 | b[6];
+    if (n == hl + lc + 2 && b[n - 2] == 0 && b[n - 1] == 0)
+      le = true;
+    else if (n != hl + lc)
+      return false;
+  }
+  if (lc < 8 || (lc - 8) % 16 || lc - 8 > sizeof(d)) return false;
+  elen = lc - 8;
+  se050_cmac_init(&c, &f->scp_s_mac);
+  se050_cmac_update(&c, f->scp_mcv, 16);
+  se050_cmac_update(&c, b, hl + elen);
+  se050_cmac_final(&c, mac);
+  if (memcmp(mac, b + hl + elen, 8)) return false;
+  memcpy(mcv, mac, 16);
+  memcpy(counter, f->scp_counter, 16);
+  if (scp_every(f) || elen) {
+    for (k = 16; k-- > 0;)
+      if (++counter[k]) break;
+  }
+  dlen = 0;
+  if (elen) {
+    scp_icv(f, counter, false, icv);
+    for (i = 0; i < elen; i += 16) {
+      se050_aes_decrypt(&f->scp_s_enc, b + hl + i, d + i);
+      for (k = 0; k < 16; k++) d[i + k] ^= i ? b[hl + i + k - 16] : icv[k];
+    }
+    dlen = elen;
+    while (dlen && d[dlen - 1] == 0) dlen--;
+    if (!dlen || d[dlen - 1] != 0x80 || elen - dlen >= 16) return false;
+    dlen--;
+  }
+  plain[0] = (uint8_t) (b[0] & ~0x04);
+  memcpy(plain + 1, b + 1, 3);
+  i = 4;
+  if (!dlen) {
+    plain[i++] = 0x00;
+  } else if (le) {
+    plain[i++] = 0;
+    plain[i++] = (uint8_t) (dlen >> 8);
+    plain[i++] = (uint8_t) dlen;
+    memcpy(plain + i, d, dlen);
+    i += dlen;
+    plain[i++] = 0;
+    plain[i++] = 0;
+  } else {
+    plain[i++] = (uint8_t) dlen;
+    memcpy(plain + i, d, dlen);
+    i += dlen;
+  }
+  *plen = i;
+  return true;
+}
+
+/* The commands that may reach the real chip, in the clear or (inner) in
+ * the channel. */
+static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n, bool inner) {
+  if (!inner && n == 22)
+    return b[0] == 0x00 && b[1] == 0xA4 && b[2] == 0x04 && b[3] == 0x00 && b[4] == 16 && !memcmp(b + 5, aid, 16) &&
+           b[21] == 0x00;
+  if (n == 5 && b[0] == 0x80 && b[1] == 0x04 && b[2] == 0x00 && b[3] == 0x20 && b[4] == 0x00) return true;
+  if (n == 13 && b[0] == 0x80 && b[1] == 0x04) {
+    static const uint8_t head[9] = {0x80, 0x04, 0x00, 0x49, 0x00, 0x00, 0x04, 0x41, 0x02};
+    size_t want = (size_t) b[9] << 8 | b[10];
+
+    return !memcmp(b, head, 9) && want >= 1 && want <= 128 && b[11] == 0 && b[12] == 0;
+  }
+  if (!inner && n == 13 && b[0] == 0x80 && b[1] == 0x50 && b[3] == 0x00 && b[4] == 0x08) return true;
+  if (!inner && n == 21 && b[0] == 0x84 && b[1] == 0x82 && b[2] == 0x33 && b[3] == 0x00 && b[4] == 0x10) return true;
+  if (!inner && n >= 1 && b[0] == 0x84) {
+    uint8_t plain[300], mcv[16], counter[16];
+    size_t pn;
+
+    return scp_unwrap(f, b, n, plain, &pn, mcv, counter) && apdu_allowed(f, plain, pn, true);
+  }
+  if (is_read_only(b, n)) return true;
+  return f->ext_allowed && f->ext_allowed(f->ext_ctx, b, n);
+}
+
 /* The rule about what may reach the real chip; see fake_se050.h. */
 static bool allowed(const struct fake_se050 *f, const uint8_t *b, size_t len) {
   uint8_t crc[2], pcb;
@@ -136,17 +276,7 @@ static bool allowed(const struct fake_se050 *f, const uint8_t *b, size_t len) {
     return n == 0 && (pcb == 0x80 || pcb == 0x81 || pcb == 0x82 || pcb == 0x90 || pcb == 0x91 || pcb == 0x92);
   if (pcb != 0x00 && pcb != 0x40) return false; /* an I-block with the M bit, or any other S-block */
   if (f->any_apdu) return true;
-  b += 3;
-  if (n == 22) return b[0] == 0x00 && b[1] == 0xA4 && b[2] == 0x04 && b[3] == 0x00 && b[4] == 16 && !memcmp(b + 5, aid, 16) && b[21] == 0x00;
-  if (n == 5 && b[0] == 0x80 && b[1] == 0x04 && b[2] == 0x00 && b[3] == 0x20 && b[4] == 0x00) return true;
-  if (n == 13) {
-    static const uint8_t head[9] = {0x80, 0x04, 0x00, 0x49, 0x00, 0x00, 0x04, 0x41, 0x02};
-    size_t want = (size_t) b[9] << 8 | b[10];
-
-    return !memcmp(b, head, 9) && want >= 1 && want <= 128 && b[11] == 0 && b[12] == 0;
-  }
-  if (is_read_only(b, n)) return true;
-  return f->ext_allowed && f->ext_allowed(f->ext_ctx, b, n);
+  return apdu_allowed(f, b + 3, n, false);
 }
 
 static void r_block(struct fake_se050 *f, uint8_t err) {
@@ -298,9 +428,162 @@ static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_
   return 0;
 }
 
+/* The answer to a command in the clear: its data to p, its length returned, *sw. */
+static size_t answer(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
+  size_t i = 0, k;
+
+  if (f->sw_override) {
+    *sw = f->sw_override;
+  } else if (len == 22 && c[0] == 0x00 && c[1] == 0xA4 && c[2] == 0x04 && c[3] == 0x00 && c[4] == 16 &&
+             !memcmp(c + 5, aid, 16) && c[21] == 0x00) {
+    f->scp_open = f->scp_pending = false; /* selecting ends the channel: this model's reading, TO BE CHECKED */
+    memcpy(p, f->version, 7);
+    i = 7;
+  } else if (len == 5 && c[0] == 0x80 && c[1] == 0x04 && c[2] == 0x00 && c[3] == 0x20 && c[4] == 0x00) {
+    i = put_tlv41(f, p, 7);
+    memcpy(p + i, f->version, 7);
+    i += 7;
+  } else if (len == 13 && c[0] == 0x80 && c[1] == 0x04 && c[2] == 0x00 && c[3] == 0x49 && c[4] == 0 && c[5] == 0 &&
+             c[6] == 4 && c[7] == 0x41 && c[8] == 2 && c[11] == 0 && c[12] == 0) {
+    size_t n = (size_t) c[9] << 8 | c[10];
+
+    if (f->oversize) n += 200;
+    if (n > 500) n = 500;
+    i = put_tlv41(f, p, n);
+    for (k = 0; k < n; k++) p[i++] = f->random_byte++;
+  } else {
+    bool known;
+
+    i = objects(f, c, len, p, sw, &known);
+    if (!known) {
+      f->unknown_apdus++;
+      *sw = 0x6D00;
+    }
+  }
+  return i;
+}
+
+/* INITIALIZE UPDATE, EXTERNAL AUTHENTICATE and the commands in the channel:
+ * the whole answer to p, its length returned. */
+static size_t scp_apdu(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p) {
+  uint16_t sw = 0x9000;
+  size_t i = 0, k;
+
+  if (c[0] == 0x80 && c[1] == 0x50) {
+    uint8_t crypt[16];
+
+    f->scp_open = f->scp_pending = false;
+    if (f->sw_override) {
+      sw = f->sw_override;
+    } else if (len != 13 || c[3] != 0 || c[4] != 8) {
+      sw = 0x6700; /* this model's choice */
+    } else if (c[2] != f->scp_kvn) {
+      sw = 0x6A88; /* this model's choice: no key set of that version */
+    } else {
+      f->scp_init_updates++;
+      memcpy(f->scp_ctx, c + 5, 8);
+      memcpy(f->scp_ctx + 8, f->scp_card_challenge, 8);
+      f->scp_card_challenge[7]++;
+      scp_key(f->scp_enc, 0x04, f->scp_ctx, &f->scp_s_enc);
+      scp_key(f->scp_mac, 0x06, f->scp_ctx, &f->scp_s_mac);
+      scp_key(f->scp_mac, 0x07, f->scp_ctx, &f->scp_s_rmac);
+      scp_kdf(&f->scp_s_mac, 0x00, 64, f->scp_ctx, crypt);
+      if (f->scp_bad_cryptogram) crypt[3] ^= 0x10;
+      for (k = 0; k < 10; k++) p[i++] = (uint8_t) k; /* key diversification data, made up */
+      p[i++] = f->scp_kvn;
+      p[i++] = 0x03;
+      p[i++] = 0x00;
+      memcpy(p + i, f->scp_ctx + 8, 8);
+      i += 8;
+      memcpy(p + i, crypt, 8);
+      i += 8;
+      if (f->scp_seq) {
+        p[i++] = 0x00;
+        p[i++] = 0x00;
+        p[i++] = 0x01;
+      }
+      f->scp_pending = true;
+    }
+  } else if (c[0] == 0x84 && c[1] == 0x82) {
+    uint8_t want[16], mac[16], zero[16] = {0};
+    struct se050_cmac m;
+
+    if (!f->scp_pending || len != 21 || c[2] != 0x33 || c[4] != 0x10) {
+      sw = 0x6985; /* this model's choice */
+    } else {
+      f->scp_ext_auths++;
+      scp_kdf(&f->scp_s_mac, 0x01, 64, f->scp_ctx, want);
+      se050_cmac_init(&m, &f->scp_s_mac);
+      se050_cmac_update(&m, zero, 16);
+      se050_cmac_update(&m, c, 13);
+      se050_cmac_final(&m, mac);
+      if (memcmp(want, c + 5, 8) || memcmp(mac, c + 13, 8))
+        sw = 0x6300;
+      else if (f->scp_auth_sw)
+        sw = f->scp_auth_sw;
+      else {
+        memcpy(f->scp_mcv, mac, 16);
+        memset(f->scp_counter, 0, 16);
+        f->scp_open = true;
+      }
+    }
+    f->scp_pending = false;
+  } else {
+    uint8_t plain[300], mcv[16], counter[16], d[1400];
+    size_t pn, dn = 0;
+
+    if (!scp_unwrap(f, c, len, plain, &pn, mcv, counter)) {
+      f->scp_mac_fails++;
+      f->scp_open = false; /* this model's choice: the channel closes */
+      sw = 0x6982;
+    } else {
+      f->scp_wrapped++;
+      memcpy(f->scp_mcv, mcv, 16);
+      memcpy(f->scp_counter, counter, 16);
+      memcpy(f->scp_plain, plain, pn);
+      f->scp_plain_len = pn;
+      if (!(f->ext && !f->sw_override && f->ext(f->ext_ctx, plain, pn, d, &dn, &sw))) dn = answer(f, plain, pn, d, &sw);
+      if (sw == 0x9000) {
+        uint8_t icv[16], mac[16];
+        size_t en = 0;
+        struct se050_cmac m;
+
+        if (dn) {
+          en = (dn / 16 + 1) * 16;
+          d[dn] = f->scp_bad_pad ? 0x00 : 0x80;
+          memset(d + dn + 1, 0, en - dn - 1);
+          scp_icv(f, f->scp_counter, true, icv);
+          for (k = 0; k < en; k += 16) {
+            size_t j;
+
+            for (j = 0; j < 16; j++) p[k + j] = (uint8_t) (d[k + j] ^ (k ? p[k + j - 16] : icv[j]));
+            se050_aes_encrypt(&f->scp_s_enc, p + k, p + k);
+          }
+        }
+        i = en;
+        p[i++] = 0x90;
+        p[i++] = 0x00;
+        se050_cmac_init(&m, &f->scp_s_rmac);
+        se050_cmac_update(&m, f->scp_mcv, 16);
+        se050_cmac_update(&m, p, i);
+        se050_cmac_final(&m, mac);
+        if (f->scp_bad_rmac) {
+          f->scp_bad_rmac--;
+          mac[5] ^= 0x01;
+        }
+        memcpy(p + en, mac, 8);
+        i = en + 8;
+      }
+    }
+  }
+  p[i++] = (uint8_t) (sw >> 8);
+  p[i++] = (uint8_t) sw;
+  return i;
+}
+
 static void apdu(struct fake_se050 *f, const uint8_t *c, size_t len) {
   uint8_t *p = f->pending;
-  size_t i = 0, k;
+  size_t i = 0;
   uint16_t sw = 0x9000;
 
   f->apdus++;
@@ -309,6 +592,19 @@ static void apdu(struct fake_se050 *f, const uint8_t *c, size_t len) {
   if (f->mute_before && f->apdus == f->mute_before) {
     f->mute = true; /* the power went as the command arrived: not run */
     f->apdus--;
+    return;
+  }
+  if (len >= 5 && (c[0] == 0x84 || (c[0] == 0x80 && c[1] == 0x50))) {
+    f->pending_len = scp_apdu(f, c, len, p);
+    if (f->raw_answer && (!f->raw_at || f->apdus == f->raw_at)) {
+      /* the answer replaced on its way, after the chip took the command */
+      memcpy(p, f->raw_answer, f->raw_answer_len);
+      f->pending_len = f->raw_answer_len;
+      f->raw_answer = NULL;
+    }
+    f->pending_pos = 0;
+    f->wtx_left = f->wtx;
+    next(f);
     return;
   }
   if (f->ext && !f->sw_override && !f->raw_answer) {
@@ -334,33 +630,7 @@ static void apdu(struct fake_se050 *f, const uint8_t *c, size_t len) {
     next(f);
     return;
   }
-  if (f->sw_override) {
-    sw = f->sw_override;
-  } else if (len == 22 && c[0] == 0x00 && c[1] == 0xA4 && c[2] == 0x04 && c[3] == 0x00 && c[4] == 16 &&
-             !memcmp(c + 5, aid, 16) && c[21] == 0x00) {
-    memcpy(p, f->version, 7);
-    i = 7;
-  } else if (len == 5 && c[0] == 0x80 && c[1] == 0x04 && c[2] == 0x00 && c[3] == 0x20 && c[4] == 0x00) {
-    i = put_tlv41(f, p, 7);
-    memcpy(p + i, f->version, 7);
-    i += 7;
-  } else if (len == 13 && c[0] == 0x80 && c[1] == 0x04 && c[2] == 0x00 && c[3] == 0x49 && c[4] == 0 && c[5] == 0 &&
-             c[6] == 4 && c[7] == 0x41 && c[8] == 2 && c[11] == 0 && c[12] == 0) {
-    size_t n = (size_t) c[9] << 8 | c[10];
-
-    if (f->oversize) n += 200;
-    if (n > 500) n = 500;
-    i = put_tlv41(f, p, n);
-    for (k = 0; k < n; k++) p[i++] = f->random_byte++;
-  } else {
-    bool known;
-
-    i = objects(f, c, len, p, &sw, &known);
-    if (!known) {
-      f->unknown_apdus++;
-      sw = 0x6D00;
-    }
-  }
+  i = answer(f, c, len, p, &sw);
   p[i++] = (uint8_t) (sw >> 8);
   p[i++] = (uint8_t) sw;
   f->pending_len = i;

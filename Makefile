@@ -6,7 +6,7 @@ CFLAGS  ?= -O2 -g
 CFLAGS  += -std=c11 -Wall -Wextra -Werror -Isrc -Itest
 SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 
-LIB_SRC  = src/se050_t1.c src/se050_apdu.c
+LIB_SRC  = src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c
 TEST_SRC = test/test_se050.c test/fake_se050.c
 
 BUILD   ?= build

@@ -128,8 +128,10 @@ Set `t.idle` to feed a watchdog during long waits. Every call is bounded by
 builds and runs the tests twice, plainly and with
 `-fsanitize=address,undefined`. A C11 compiler is all it needs.
 
-Test names that carry an issue number (#73, #80, #82, #84) refer to the
-whoami-usb project, where the case was found.
+Test names that carry an issue number (#73, #80, #82, #84) refer to issues
+of whoami-usb, the project the driver was taken out of, where the case was
+found. That project is not public, and the numbers are not issues of this
+repository.
 
 ## Not affiliated
 

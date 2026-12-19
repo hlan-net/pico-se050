@@ -54,7 +54,8 @@ void fake_se050_power_cycle(struct fake_se050 *f) {
   f->ready_at = f->ms;
   f->mute = false;
   f->mute_after = f->mute_before = 0;
-  f->scp_open = f->scp_pending = false; /* the channel does not outlive the power */
+  f->scp_open = false; /* the channel does not outlive the power */
+  f->scp_pending = false;
 }
 
 /* Put a block on the way out; the faults apply to this sending only, and
@@ -436,7 +437,8 @@ static size_t answer(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t
     *sw = f->sw_override;
   } else if (len == 22 && c[0] == 0x00 && c[1] == 0xA4 && c[2] == 0x04 && c[3] == 0x00 && c[4] == 16 &&
              !memcmp(c + 5, aid, 16) && c[21] == 0x00) {
-    f->scp_open = f->scp_pending = false; /* selecting ends the channel: this model's reading, TO BE CHECKED */
+    f->scp_open = false; /* selecting ends the channel: this model's reading, TO BE CHECKED */
+    f->scp_pending = false;
     memcpy(p, f->version, 7);
     i = 7;
   } else if (len == 5 && c[0] == 0x80 && c[1] == 0x04 && c[2] == 0x00 && c[3] == 0x20 && c[4] == 0x00) {
@@ -472,7 +474,8 @@ static size_t scp_apdu(struct fake_se050 *f, const uint8_t *c, size_t len, uint8
   if (c[0] == 0x80 && c[1] == 0x50) {
     uint8_t crypt[16];
 
-    f->scp_open = f->scp_pending = false;
+    f->scp_open = false;
+    f->scp_pending = false;
     if (f->sw_override) {
       sw = f->sw_override;
     } else if (len != 13 || c[3] != 0 || c[4] != 8) {

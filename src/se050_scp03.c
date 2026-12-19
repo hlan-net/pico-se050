@@ -296,11 +296,51 @@ static int parse_plain(const uint8_t *cmd, size_t len, const uint8_t **data, siz
   return SE050_T1_ERR_ARG;
 }
 
+/* AES-CBC in place over n bytes, a multiple of 16. */
+static void cbc_encrypt(const struct se050_aes *k, const uint8_t icv[16], uint8_t *d, size_t n) {
+  const uint8_t *prev = icv;
+  size_t b, j;
+
+  for (b = 0; b < n; b += 16) {
+    for (j = 0; j < 16; j++) d[b + j] ^= prev[j];
+    se050_aes_encrypt(k, d + b, d + b);
+    prev = d + b;
+  }
+}
+
+static void cbc_decrypt(const struct se050_aes *k, const uint8_t icv[16], uint8_t *d, size_t n) {
+  uint8_t prev[16], cur[16];
+  size_t b, j;
+
+  memcpy(prev, icv, 16);
+  for (b = 0; b < n; b += 16) {
+    memcpy(cur, d + b, 16);
+    se050_aes_decrypt(k, cur, d + b);
+    for (j = 0; j < 16; j++) d[b + j] ^= prev[j];
+    memcpy(prev, cur, 16);
+  }
+  se050_wipe(prev, sizeof(prev));
+  se050_wipe(cur, sizeof(cur));
+}
+
+/* The length without the padding (80h and up to 15 bytes 00, in the last
+ * block of n bytes), or SIZE_MAX if there is none; then d is wiped. */
+static size_t unpad(uint8_t *d, size_t n) {
+  size_t end = n;
+
+  while (end > n - 16 && d[end - 1] == 0x00) end--;
+  if (end == n - 16 || d[end - 1] != 0x80) {
+    se050_wipe(d, n);
+    return SIZE_MAX;
+  }
+  return end - 1;
+}
+
 int se050_scp03_wrap(struct se050_scp03 *s, const uint8_t *cmd, size_t len, uint8_t *wire, size_t cap,
                      size_t *wire_len) {
   const uint8_t *data;
   uint8_t icv[16];
-  size_t dlen, elen, lc, i = 0, k, b;
+  size_t dlen, elen, lc, i = 0;
   bool le;
   struct se050_cmac c;
   uint8_t mac[16];
@@ -329,16 +369,11 @@ int se050_scp03_wrap(struct se050_scp03 *s, const uint8_t *cmd, size_t len, uint
     wire[i++] = (uint8_t) lc;
   }
   if (dlen) {
-    uint8_t *e = wire + i;
-
-    memcpy(e, data, dlen);
-    e[dlen] = 0x80;
-    memset(e + dlen + 1, 0, elen - dlen - 1);
+    memcpy(wire + i, data, dlen);
+    wire[i + dlen] = 0x80;
+    memset(wire + i + dlen + 1, 0, elen - dlen - 1);
     se050_aes_encrypt(&s->s_enc, s->counter, icv);
-    for (b = 0; b < elen; b += 16) {
-      for (k = 0; k < 16; k++) e[b + k] ^= b ? e[b + k - 16] : icv[k];
-      se050_aes_encrypt(&s->s_enc, e + b, e + b);
-    }
+    cbc_encrypt(&s->s_enc, icv, wire + i, elen);
     se050_wipe(icv, sizeof(icv));
     i += elen;
   }
@@ -359,8 +394,8 @@ int se050_scp03_wrap(struct se050_scp03 *s, const uint8_t *cmd, size_t len, uint
 
 int se050_scp03_unwrap(struct se050_scp03 *s, uint8_t *buf, size_t *len) {
   struct se050_cmac c;
-  uint8_t mac[16], icv[16], prev[16], cur[16];
-  size_t n = *len, dlen, b, k, end;
+  uint8_t mac[16], icv[16];
+  size_t n = *len, dlen;
   uint8_t sw1, sw2;
 
   if (!s->open) return SE050_ERR_SCP03_CLOSED;
@@ -383,22 +418,11 @@ int se050_scp03_unwrap(struct se050_scp03 *s, uint8_t *buf, size_t *len) {
     if (dlen % 16) goto bad_mac;
     memcpy(icv, s->counter, 16);
     icv[0] = 0x80;
-    se050_aes_encrypt(&s->s_enc, icv, prev);
-    for (b = 0; b < dlen; b += 16) {
-      memcpy(cur, buf + b, 16);
-      se050_aes_decrypt(&s->s_enc, cur, buf + b);
-      for (k = 0; k < 16; k++) buf[b + k] ^= prev[k];
-      memcpy(prev, cur, 16);
-    }
-    se050_wipe(prev, sizeof(prev));
-    /* the padding: 80h and up to 15 bytes 00, in the last block */
-    end = dlen;
-    while (end > dlen - 16 && buf[end - 1] == 0x00) end--;
-    if (end == dlen - 16 || buf[end - 1] != 0x80) {
-      se050_wipe(buf, dlen);
-      goto bad_mac;
-    }
-    dlen = end - 1;
+    se050_aes_encrypt(&s->s_enc, icv, icv);
+    cbc_decrypt(&s->s_enc, icv, buf, dlen);
+    se050_wipe(icv, sizeof(icv));
+    dlen = unpad(buf, dlen);
+    if (dlen == SIZE_MAX) goto bad_mac;
   }
   buf[dlen] = sw1;
   buf[dlen + 1] = sw2;

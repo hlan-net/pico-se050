@@ -44,7 +44,8 @@ static const struct i2c_bus_pico cfg = {.i2c = i2c1, .sda = 2, .scl = 3, .pull_u
 /* The SE050E's default Platform SCP03 keys, as NXP's Plug & Trust
  * middleware has them (github.com/NXP/plug-and-trust, commit 7102413e,
  * sss/ex/inc/ex_sss_tp_scp03_keys.h, SSS_PFSCP_ENABLE_SE050E_0001A921);
- * also in NXP's AN12436. TO BE CHECKED on the part. */
+ * also in NXP's AN12436. Seen to open the channel on an SE050E2 on
+ * 2026-12-19 (docs/se050.md, "Platform SCP03"). */
 static const struct se050_scp03_keys keys = {
     .enc = {0xD2, 0xDB, 0x63, 0xE7, 0xA0, 0xA5, 0xAE, 0xD7, 0x2A, 0x64, 0x60, 0xC4, 0xDF, 0xDC, 0xAF, 0x64},
     .mac = {0x73, 0x8D, 0x5B, 0x79, 0x8E, 0xD2, 0x41, 0xB0, 0xB2, 0x47, 0x68, 0x51, 0x4B, 0xFB, 0xA9, 0x5B},

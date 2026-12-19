@@ -113,6 +113,7 @@ static void shift_rows(uint8_t s[16], int inverse) {
         t[4 * c + r] = s[4 * ((c + r) % 4) + r];
     }
   memcpy(s, t, 16);
+  se050_wipe(t, sizeof(t));
 }
 
 static void mix_columns(uint8_t s[16]) {

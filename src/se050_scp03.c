@@ -246,6 +246,7 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   se050_cmac_final(&c, mac);
   memcpy(s->mcv, mac, 16);
   memcpy(cmd + 13, mac, 8);
+  se050_wipe(mac, sizeof(mac));
   se050_wipe(crypt, sizeof(crypt));
   se050_wipe(context, sizeof(context));
   r = se050_t1_transceive_at_most_once(t, cmd, 21, rsp, sizeof(rsp), &len);
@@ -389,6 +390,7 @@ int se050_scp03_wrap(struct se050_scp03 *s, const uint8_t *cmd, size_t len, uint
   se050_cmac_final(&c, mac);
   memcpy(s->mcv, mac, 16);
   memcpy(wire + i, mac, 8);
+  se050_wipe(mac, sizeof(mac));
   i += 8;
   if (le) {
     wire[i++] = 0x00;
@@ -419,7 +421,11 @@ int se050_scp03_unwrap(struct se050_scp03 *s, uint8_t *buf, size_t *len) {
   se050_cmac_update(&c, buf, dlen);
   se050_cmac_update(&c, buf + n - 2, 2);
   se050_cmac_final(&c, mac);
-  if (se050_ct_differ(mac, buf + dlen, 8)) goto bad_mac;
+  if (se050_ct_differ(mac, buf + dlen, 8)) {
+    se050_wipe(mac, sizeof(mac));
+    goto bad_mac;
+  }
+  se050_wipe(mac, sizeof(mac));
   if (dlen) {
     if (dlen % 16) goto bad_mac;
     memcpy(icv, s->counter, 16);

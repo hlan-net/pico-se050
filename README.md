@@ -50,6 +50,15 @@ put there by someone on the bus, and says neither that the chip refused
 the command nor that it did not run it. See `docs/se050.md`, "Platform
 SCP03".
 
+**The SCP03 keys in the example are public, and changing them is not
+supported yet.** `examples/pico_scp03` opens the channel with the default
+Platform SCP03 keys that NXP publishes for the SE050E (AN12436, OEF ID
+A921h). Anyone can look them up, so a channel opened with them protects
+nothing against someone on the bus: it only shows that the channel works
+with a part. Replacing a chip's keys with your own (PUT KEY) is not in
+this library yet (see [ROADMAP.md](ROADMAP.md)); a part keeps NXP's
+default keys unless they are changed some other way.
+
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md). What changed in each version is in
@@ -116,7 +125,7 @@ se050_scp03_close(&t, &scp);
 
 `examples/pico_scp03` does this on a Pico with the SE050E's published
 default keys, to try the channel on a part: once per power-up, and not
-again after a failure.
+again after a failure. Those keys protect nothing (see above).
 
 Set `t.idle` to feed a watchdog during long waits. Every call is bounded by
 `t.budget_ms`. The driver is single context and not reentrant.

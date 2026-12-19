@@ -27,7 +27,7 @@ seen on a part and what has not.
 | `src/se050_t1.h`, `.c` | T=1 over I2C: framing, CRC, sequence numbers, chained answers, R-blocks, RESYNCH, GET ATR, soft reset, waiting time extensions, a bounded deadline per call, and telling a failure that leaves a command's fate unknown from one that does not. |
 | `src/se050_version.h` | The version of the library, as macros. |
 | `src/se050_apdu.h`, `.c` | SELECT of the IoT applet, GetVersion, GetRandom, ReadECCurveList, GetFreeMemory, ReadIDList, CheckObjectExists, ReadAttributes. **All of them only read.** |
-| `src/se050_scp03.h`, `.c` | Platform SCP03: a channel to the chip that is encrypted and authenticated both ways, which the commands above then go through. **Not yet run on a part.** |
+| `src/se050_scp03.h`, `.c` | Platform SCP03: a channel to the chip that is encrypted and authenticated both ways, which the commands above then go through. Run once on an SE050E2. Optional: `PICO_SE050_SCP03=OFF` (CMake) or `SE050_NO_SCP03` leaves it out. |
 | `src/se050_aes.h`, `.c` | AES-128 and AES-CMAC for SCP03, without a lookup that depends on a secret. |
 | `port/pico/i2c_bus_pico.h`, `.c` | The bus on an RP2040 or RP2350 with the Pico SDK: either controller, any pins, every transfer with a timeout. |
 | `test/fake_se050.h`, `.c` | The model of the chip. It also checks every block written to it against the list of blocks that may reach a real part. |
@@ -44,8 +44,11 @@ the SE050 can read and change what passes over it: do not use GetRandom's
 output as key material, or rely on any answer, where the bus itself is
 not trusted. The channel (`se050_scp03.h`) protects commands and answers
 with the chip's platform keys; it protects nothing with the default keys
-NXP publishes, and it has not yet run on a part (`docs/se050.md`,
-"Platform SCP03").
+NXP publishes. **In the channel only answers with status word 9000 are
+authenticated**: an error status word comes in the clear, may have been
+put there by someone on the bus, and says neither that the chip refused
+the command nor that it did not run it. See `docs/se050.md`, "Platform
+SCP03".
 
 ## Roadmap
 
@@ -112,7 +115,8 @@ se050_scp03_close(&t, &scp);
 ```
 
 `examples/pico_scp03` does this on a Pico with the SE050E's published
-default keys, to try the channel on a part.
+default keys, to try the channel on a part: once per power-up, and not
+again after a failure.
 
 Set `t.idle` to feed a watchdog during long waits. Every call is bounded by
 `t.budget_ms`. The driver is single context and not reentrant.

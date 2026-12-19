@@ -195,6 +195,8 @@
     still sent again (L), in se050_t1_transceive_once too: that is the
     protocol's retransmission, and the one way in which _once may still
     send a command more than once (se050_t1.h says so).
+    se050_t1_transceive_at_most_once does not make that exception either:
+    the call fails, outcome unknown, cause SE050_T1_ERR_CRC.
   - An S request whose answer does not come leaves the sequence numbers
  *    unknown (the chip may have reset its own and the answer been lost), so
  *    a failed RESYNCH or GET ATR marks the link for a RESYNCH before the
@@ -282,9 +284,9 @@ static int write_last(struct se050_t1 *t, bool must) {
 
   for (i = 0; i < WRITE_TRIES; i++) {
     if (t->left_ms == 0 && !must) return SE050_T1_ERR_TIMEOUT;
-    if (i == 0 && t->trace) t->trace(t->trace_ctx, true, t->last, t->last_len); /* a block that is attempted */
     r = t->bus.write(t->bus.ctx, t->addr, t->last, t->last_len);
     if (r == I2C_BUS_OK) {
+      if (t->trace) t->trace(t->trace_ctx, true, t->last, t->last_len); /* a block the chip acknowledged */
       t->block_left_ms = t->bwt_ms; /* N: the chip's time for this block */
       return SE050_T1_OK;
     }
@@ -583,6 +585,9 @@ static int transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, ui
       if (t->rx[2] != 0 || (pcb & 0x2C) != 0) return SE050_T1_ERR_PROTOCOL;
       if ((pcb & 0x03) == 0 || (pcb & 0x03) == 0x03) return SE050_T1_ERR_PROTOCOL;
       if (t->last_is_cmd && ((pcb & PCB_R_NR) ? 1 : 0) != t->ns) return SE050_T1_ERR_PROTOCOL;
+      /* se050_t1_transceive_at_most_once: not even the retransmission the
+       * protocol asks for; the outcome stays unknown (P) */
+      if (t->at_most_once && t->last_is_cmd) return SE050_T1_ERR_CRC;
       if (++errors > SE050_T1_RETRIES) return give_up(t, SE050_T1_ERR_CRC);
       r = resend(t);
       if (r != SE050_T1_OK) return r;
@@ -635,4 +640,14 @@ int se050_t1_transceive_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_
   r = se050_t1_transceive(t, cmd, cmd_len, rsp, cap, rsp_len);
   t->once = false;
   return r != SE050_T1_OK && t->outcome_unknown ? SE050_T1_ERR_UNKNOWN : r;
+}
+
+int se050_t1_transceive_at_most_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp,
+                                     size_t cap, size_t *rsp_len) {
+  int r;
+
+  t->at_most_once = true;
+  r = se050_t1_transceive_once(t, cmd, cmd_len, rsp, cap, rsp_len);
+  t->at_most_once = false;
+  return r;
 }

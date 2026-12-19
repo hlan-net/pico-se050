@@ -14,10 +14,20 @@
  * What it sends: SELECT, INITIALIZE UPDATE and EXTERNAL AUTHENTICATE, then
  * GetVersion, GetFreeMemory and GetRandom in the channel. None of them
  * writes anything to the chip; the channel ends when the power goes.
+ *
+ * It opens the channel once per power-up, after the serial port is
+ * opened, and never again: after any failure it stops until the next
+ * power cycle, so that a chip that may count failed authentications is
+ * not given a second one by a loop.
+ *
+ * ENA_PIN: if the board gates the chip's supply or reset by a GPIO, set
+ * it to that pin; it is driven high and the chip given ENA_SETTLE_MS.
+ * -1 leaves ENA alone (the OM-SE050ARD-E's jumper holds it high).
  */
 #include <stdio.h>
 
 #include "pico/rand.h"
+#include "pico/stdio_usb.h"
 #include "pico/stdlib.h"
 
 #include "i2c_bus_pico.h"
@@ -25,6 +35,11 @@
 #include "se050_scp03.h"
 
 static const struct i2c_bus_pico cfg = {.i2c = i2c1, .sda = 2, .scl = 3, .pull_up = true};
+
+#ifndef ENA_PIN
+#define ENA_PIN -1
+#endif
+#define ENA_SETTLE_MS 10 /* 10 ms was always enough on the part (docs/se050.md) */
 
 /* The SE050E's default Platform SCP03 keys, as NXP's Plug & Trust
  * middleware has them (github.com/NXP/plug-and-trust, commit 7102413e,
@@ -47,6 +62,11 @@ static void trace(void *ctx, bool to_chip, const uint8_t *frame, size_t len) {
   show(to_chip ? "  >" : "  <", frame, len);
 }
 
+static void halt(const char *why) {
+  printf("%s; stopped until the next power cycle\n", why);
+  for (;;) sleep_ms(1000);
+}
+
 int main(void) {
   struct i2c_bus bus;
   struct se050_t1 t;
@@ -59,32 +79,36 @@ int main(void) {
   int r;
 
   stdio_init_all();
-  sleep_ms(2000); /* time to open the serial port */
+  while (!stdio_usb_connected()) sleep_ms(100); /* run once, when someone is watching */
+  sleep_ms(500);
+#if ENA_PIN >= 0
+  gpio_init(ENA_PIN);
+  gpio_set_dir(ENA_PIN, GPIO_OUT);
+  gpio_put(ENA_PIN, 1);
+  sleep_ms(ENA_SETTLE_MS);
+#endif
   i2c_bus_pico_init(&bus, &cfg);
   se050_t1_init(&t, &bus, SE050_I2C_ADDR);
 
-  for (;;) {
-    uint64_t rnd = get_rand_64();
+  uint64_t rnd = get_rand_64();
+  for (int i = 0; i < 8; i++) hc[i] = (uint8_t) (rnd >> (8 * i));
+  t.trace = trace; /* the blocks of the opening, for the record */
+  r = se050_scp03_open(&t, &scp, &keys, hc, &sw);
+  t.trace = NULL;
+  printf("SCP03 open: %d (%s), SW %04x\n", r, se050_strerror(r), sw);
+  if (scp.version_len) show("applet version (in the clear)", scp.version, scp.version_len);
+  show("key information", scp.key_info, sizeof(scp.key_info));
+  if (r != SE050_T1_OK) halt("the channel did not open");
 
-    for (int i = 0; i < 8; i++) hc[i] = (uint8_t) (rnd >> (8 * i));
-    t.trace = trace; /* the blocks of the opening, for the record */
-    r = se050_scp03_open(&t, &scp, &keys, hc, &sw);
-    t.trace = NULL;
-    printf("SCP03 open: %d (%s), SW %04x\n", r, se050_strerror(r), sw);
-    if (scp.version_len) show("applet version (in the clear)", scp.version, scp.version_len);
-    show("key information", scp.key_info, sizeof(scp.key_info));
-    if (r == SE050_T1_OK) {
-      r = se050_get_version(&t, buf, sizeof(buf), &len, &sw);
-      printf("GetVersion in the channel: %d (%s), SW %04x\n", r, se050_strerror(r), sw);
-      if (r == SE050_T1_OK) show("applet version (in the channel)", buf, len);
-      r = se050_get_free_memory(&t, SE050_MEM_PERSISTENT, &bytes, &or_more, &sw);
-      printf("GetFreeMemory in the channel: %d (%s), SW %04x\n", r, se050_strerror(r), sw);
-      if (r == SE050_T1_OK) printf("free persistent memory: %lu%s bytes\n", (unsigned long) bytes, or_more ? " (or more)" : "");
-      r = se050_get_random(&t, buf, 16, &sw);
-      printf("GetRandom in the channel: %d (%s), SW %04x\n", r, se050_strerror(r), sw);
-      if (r == SE050_T1_OK) show("random", buf, 16);
-    }
-    se050_scp03_close(&t, &scp);
-    sleep_ms(10000);
-  }
+  r = se050_get_version(&t, buf, sizeof(buf), &len, &sw);
+  printf("GetVersion in the channel: %d (%s), SW %04x\n", r, se050_strerror(r), sw);
+  if (r == SE050_T1_OK) show("applet version (in the channel)", buf, len);
+  r = se050_get_free_memory(&t, SE050_MEM_PERSISTENT, &bytes, &or_more, &sw);
+  printf("GetFreeMemory in the channel: %d (%s), SW %04x\n", r, se050_strerror(r), sw);
+  if (r == SE050_T1_OK) printf("free persistent memory: %lu%s bytes\n", (unsigned long) bytes, or_more ? " (or more)" : "");
+  r = se050_get_random(&t, buf, 16, &sw);
+  printf("GetRandom in the channel: %d (%s), SW %04x\n", r, se050_strerror(r), sw);
+  if (r == SE050_T1_OK) show("random", buf, 16);
+  se050_scp03_close(&t, &scp);
+  halt("done");
 }

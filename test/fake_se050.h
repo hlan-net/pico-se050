@@ -114,12 +114,16 @@ struct fake_se050 {
   uint32_t hold_ext_ms;      /* like hold_cmd_ms, for the commands ext answers (the chip's processing time) */
   /* Platform SCP03, the chip's end (se050_scp03.c, items A to G). Written
    * apart from se050_scp03.c; it shares only se050_aes.c, which the tests
-   * check against the published vectors first. */
+   * check against the published vectors first. Its key information
+   * (kvn, 03, 00) and 31-byte answer are as an SE050E2 answered
+   * (2026-12-19); its key diversification data, card challenges, and 6982
+   * for a command whose MAC does not verify are its own choices. */
   uint8_t scp_enc[16], scp_mac[16]; /* the static keys; those of test/scp03_vectors.py after init */
   uint8_t scp_kvn;                  /* their key version, 0Bh after init */
   uint8_t scp_card_challenge[8];    /* the next card challenge; its last byte counts up after each use */
   bool scp_seq;                     /* INITIALIZE UPDATE answers with a sequence counter too (34 bytes with the status word) */
   bool scp_bad_cryptogram;          /* ... with a card cryptogram that does not verify */
+  uint8_t scp_info_kvn, scp_info_id; /* if not 0: the key version and SCP identifier its key information names */
   uint16_t scp_auth_sw;             /* if not 0: EXTERNAL AUTHENTICATE is answered with this and fails */
   unsigned scp_bad_rmac;            /* the next n answers in the channel carry a wrong R-MAC */
   bool scp_bad_pad;                 /* answers in the channel have their data padded wrongly, under a good R-MAC */

@@ -36,9 +36,15 @@
  *  - An answer with status word 9000 is taken only if its R-MAC verifies;
  *    such an answer cannot be forged or replayed by someone on the bus
  *    without the keys.
- *  - An answer with any other status word comes as two bytes in the clear,
- *    without a MAC (as NXP's middleware takes it, se050_scp03.c, F): someone on the bus
- *    can turn any answer into an error. The channel then stays open.
+ *  - AN ANSWER WITH ANY OTHER STATUS WORD IS NOT AUTHENTICATED. It comes as
+ *    two bytes in the clear, without a MAC (as NXP's middleware takes it,
+ *    se050_scp03.c, F), and the channel stays open after it. Someone on
+ *    the bus can turn any answer into any error. So from SE050_ERR_SW in
+ *    the channel a caller may conclude only that it did not get an
+ *    authenticated answer: not that the chip refused the command, not
+ *    that the command did not run, and not which error the chip meant.
+ *    For a command that changes the chip, read its state back through
+ *    the channel (an answer with 9000) before relying on either outcome.
  *  - If the card cryptogram of INITIALIZE UPDATE does not verify (wrong
  *    keys, or not the chip), EXTERNAL AUTHENTICATE is not sent and the open
  *    fails with SE050_ERR_SCP03_AUTH.
@@ -55,8 +61,14 @@
  *    while it is open.
  *
  * Status: written from NXP's Plug & Trust middleware and tested against
- * the model in test/fake_se050.c; NOT YET RUN ON A PART. See
+ * the model in test/fake_se050.c. Run once on an SE050E2 (2026-12-19):
+ * opened with the published keys, and GetVersion, GetFreeMemory,
+ * ReadIDList and GetRandom answered through it. What the chip does with
+ * a command whose MAC does not verify has not been tried. See
  * docs/se050.md, "Platform SCP03".
+ *
+ * Built without it: define SE050_NO_SCP03 (CMake: PICO_SE050_SCP03=OFF),
+ * and se050_apdu.c needs neither this file nor se050_aes.c.
  *
  * Single context, not reentrant, as the transport.
  */

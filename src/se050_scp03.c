@@ -35,7 +35,10 @@
  *    diversification data (10), key information (3), card challenge (8),
  *    card cryptogram (8), optionally a sequence counter (3), then the
  *    status word: 31 or 34 bytes in all, nothing else is taken ([SCP] 536 to
- *    549).
+ *    549). The key information is key version, SCP identifier, i
+ *    parameter (GlobalPlatform; [P&T] does not check it). This code takes
+ *    the answer only if it names the key version asked for and SCP 03h.
+ *    Seen on an SE050E2 (2026-12-19): 31 bytes, key information 0B 03 00.
  * C. Derivation: AES-CMAC under a key of the 32 bytes: 11 bytes 00, the
  *    derivation constant, a separation byte 00, L as two bytes (the
  *    length of the output in bits), the counter i = 01, then the context:
@@ -99,7 +102,8 @@
  * I. How each is sent (CONTRIBUTING.md, "Commands that change the chip"):
  *    SELECT and INITIALIZE UPDATE with se050_t1_transceive, since sending
  *    them twice only starts the opening again; EXTERNAL AUTHENTICATE with
- *    se050_t1_transceive_once, and if its fate is unknown the channel is
+ *    se050_t1_transceive_at_most_once, so that it is not sent a second
+ *    time even when the chip asks for it again, and if its fate is unknown the channel is
  *    taken as not open (the next opening selects the applet afresh). The
  *    commands in the channel only read, and go with se050_t1_transceive as
  *    in the clear; a second copy of one would fail its MAC on the chip,
@@ -211,6 +215,8 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   if (len != 31 && len != 34) return SE050_ERR_FORMAT;
   memcpy(s->div_data, rsp, 10);
   memcpy(s->key_info, rsp + 10, 3);
+  /* B: the key information names the key set asked for and SCP03 */
+  if (s->key_info[0] != keys->kvn || s->key_info[1] != 0x03) return SE050_ERR_FORMAT;
   memcpy(context, host_challenge, 8);
   memcpy(context + 8, rsp + 13, 8); /* the card challenge */
 
@@ -242,7 +248,7 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   memcpy(cmd + 13, mac, 8);
   se050_wipe(crypt, sizeof(crypt));
   se050_wipe(context, sizeof(context));
-  r = se050_t1_transceive_once(t, cmd, 21, rsp, sizeof(rsp), &len);
+  r = se050_t1_transceive_at_most_once(t, cmd, 21, rsp, sizeof(rsp), &len);
   if (r == SE050_T1_OK && len < 2) r = SE050_ERR_FORMAT;
   if (r == SE050_T1_OK) {
     *sw = (uint16_t) (rsp[len - 2] << 8 | rsp[len - 1]);

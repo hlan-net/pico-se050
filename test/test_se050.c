@@ -1783,6 +1783,17 @@ static void test_scp03(void) {
   se050_scp03_close(&t, &scp);
 
   start();
+  fake.scp_info_id = 0x02;
+  check("SCP03: key information that names SCP02: SE050_ERR_FORMAT, nothing more sent",
+        scp_open() == SE050_ERR_FORMAT && fake.scp_ext_auths == 0 && fake.apdus == 2 && !scp.open);
+  se050_scp03_close(&t, &scp);
+  start();
+  fake.scp_info_kvn = 0x0C;
+  check("SCP03: key information that names another key version: SE050_ERR_FORMAT",
+        scp_open() == SE050_ERR_FORMAT && fake.scp_ext_auths == 0 && !scp.open);
+  se050_scp03_close(&t, &scp);
+
+  start();
   fake.scp_bad_cryptogram = 1;
   check("SCP03: a card cryptogram that does not verify: SE050_ERR_SCP03_AUTH, nothing more sent",
         scp_open() == SE050_ERR_SCP03_AUTH && fake.scp_ext_auths == 0 && fake.apdus == 2);
@@ -1859,6 +1870,35 @@ static void test_scp03(void) {
                                                          se050_read_id_list(&t, 0, ids, 8, &n, &more, &sw) == SE050_T1_OK);
   fake.corrupt_each = 0;
   se050_scp03_close(&t, &scp);
+
+  /* EXTERNAL AUTHENTICATE goes out once or not at all */
+  {
+    static const uint8_t get_version[5] = {0x80, 0x04, 0x00, 0x20, 0x00};
+    uint8_t rsp[64];
+    unsigned traced_before;
+
+    start();
+    fake.r_instead = 1;
+    fake.r_instead_pcb = 0x81; /* the chip asks for the command again, naming it */
+    check("at most once: the chip asks for the command again: SE050_T1_ERR_UNKNOWN, cause CRC, not sent again",
+          se050_t1_transceive_at_most_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_UNKNOWN &&
+              t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == 1 && fake.apdus == 0);
+    start();
+    fake.r_instead = 1;
+    fake.r_instead_pcb = 0x81;
+    check("... where se050_t1_transceive_once sends it again, as the protocol asks",
+          se050_t1_transceive_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_OK && fake.i_blocks_in == 2);
+
+    /* the trace shows only blocks the chip acknowledged */
+    start();
+    fake.write_nacks = 2;
+    traced_out = 0;
+    t.trace = count_out;
+    traced_before = traced_out;
+    check("trace: a command written at the third attempt is traced once",
+          random16() == SE050_T1_OK && traced_out == traced_before + 1 && t.stats.write_nacks == 2);
+    t.trace = NULL;
+  }
 
   check("SCP03: se050_strerror knows the three errors",
         strstr(se050_strerror(SE050_ERR_SCP03_AUTH), "SCP03") && strstr(se050_strerror(SE050_ERR_SCP03_MAC), "SCP03") &&

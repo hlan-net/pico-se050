@@ -113,7 +113,12 @@
 
 #include <string.h>
 
+#ifndef SE050_NO_SCP03
 #include "se050_scp03.h"
+#define RSP_EXTRA SE050_SCP03_OVERHEAD
+#else
+#define RSP_EXTRA 0
+#endif
 
 /* P2 of CheckObjectExists. 27h, and NOT 28h (DeleteObject) or 2Ah
  * (DeleteAll), which sit next to it under the same INS 04h. */
@@ -192,7 +197,7 @@ const char *se050_strerror(int err) {
  * taken is a list of identifiers. In an SCP03 channel the answer arrives
  * encrypted, up to SE050_SCP03_OVERHEAD bytes longer, and is decrypted
  * in place. */
-static uint8_t rsp[SE050_RSP_MAX + SE050_SCP03_OVERHEAD];
+static uint8_t rsp[SE050_RSP_MAX + RSP_EXTRA];
 static size_t rsp_data_len;
 
 const uint8_t *se050_last_answer(size_t *len) {
@@ -208,6 +213,7 @@ static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size
   *sw = 0;
   *data_len = 0;
   rsp_data_len = 0;
+#ifndef SE050_NO_SCP03
   if (t && t->scp03) {
     uint8_t wire[SE050_T1_INF_MAX];
     size_t wire_len;
@@ -222,7 +228,9 @@ static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size
     r = se050_scp03_unwrap(t->scp03, rsp, &len);
     if (r != SE050_T1_OK) return r;
     if (len > SE050_RSP_MAX) return SE050_T1_ERR_OVERFLOW;
-  } else {
+  } else
+#endif
+  {
     r = se050_t1_transceive(t, cmd, cmd_len, rsp, SE050_RSP_MAX, &len);
     if (r != SE050_T1_OK) return r;
   }

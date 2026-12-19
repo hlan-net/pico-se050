@@ -26,7 +26,9 @@
  * When a Platform SCP03 channel is attached to the transport
  * (se050_scp03.h), every command here but SELECT goes through it, and
  * SELECT is refused (SE050_T1_ERR_ARG): selecting again would end the
- * channel on the chip.
+ * channel on the chip. Built with SE050_NO_SCP03 defined, this file
+ * leaves the channel out and needs neither se050_scp03.c nor
+ * se050_aes.c; t->scp03 must then stay NULL.
  *
  * The answers share one buffer of SE050_RSP_MAX bytes inside se050_apdu.c,
  * so these functions are not reentrant, as the transport is not.

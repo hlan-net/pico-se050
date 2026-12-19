@@ -24,13 +24,20 @@ string(REPLACE ";" "." _pico_se050_version "${_pico_se050_version}")
 project(pico_se050 VERSION ${_pico_se050_version} LANGUAGES C)
 message(STATUS "pico-se050 ${PROJECT_VERSION}")
 
+# Platform SCP03 (se050_scp03.h) adds about 8 kB of code; OFF leaves it
+# out of the library, for an application that never opens the channel.
+option(PICO_SE050_SCP03 "Build pico-se050 with Platform SCP03" ON)
+
 add_library(pico_se050 STATIC
   src/se050_t1.c
   src/se050_apdu.c
-  src/se050_aes.c
-  src/se050_scp03.c
 )
 target_include_directories(pico_se050 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(PICO_SE050_SCP03)
+  target_sources(pico_se050 PRIVATE src/se050_aes.c src/se050_scp03.c)
+else()
+  target_compile_definitions(pico_se050 PUBLIC SE050_NO_SCP03)
+endif()
 target_compile_options(pico_se050 PRIVATE -Wall -Wextra)
 
 if(COMMAND pico_add_extra_outputs)

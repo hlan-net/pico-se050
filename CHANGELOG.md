@@ -7,6 +7,10 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
+Platform SCP03.
+
 ### Added
 
 - Platform SCP03 (`se050_scp03.h`): `se050_scp03_open` selects the applet
@@ -35,6 +39,30 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
   `SE050_ERR_SCP03_CLOSED`.
 - The trace hook is called for a block written only once the chip has
   acknowledged it, no longer on the first attempt.
+
+### Known limitations
+
+- The SCP03 keys of `examples/pico_scp03` are the defaults NXP publishes
+  for the SE050E: a channel opened with them protects nothing. Changing a
+  chip's keys to your own (PUT KEY) is not in the library yet. Without
+  the channel the I2C bus must be trusted.
+- In the channel only answers with status word 9000 are authenticated;
+  an error status word comes in the clear and may have been put there by
+  someone on the bus.
+- What the chip does with a command whose MAC does not verify, and
+  whether it counts failed authentications, has not been tried on a part.
+- No commands that create, use or delete keys, and no commands longer
+  than one block (254 bytes). See [ROADMAP.md](ROADMAP.md).
+- The commands of `se050_apdu.h` only read, but `se050_t1_transceive`,
+  `_once` and `_at_most_once` are public and send whatever command they
+  are given. The library does not stop an application from sending one
+  that changes the chip.
+- The last answer stays in the driver's receive buffers after a call; it
+  is not zeroed.
+- `budget_ms` counts the waits between polls, not the time the bus
+  transfers themselves take, so a call can take longer than its budget.
+- Run on an SE050E2 (OM-SE050ARD-E) only; SCP03 once, with an RP2350.
+  `docs/se050.md` lists what has been seen on a part and what has not.
 
 ## [0.1.0] - 2026-12-18
 
@@ -77,5 +105,6 @@ The first release.
 - Run on an SE050E2 (OM-SE050ARD-E) only. `docs/se050.md` lists what has
   been seen on a part and what has not.
 
-[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/hlan-net/pico-se050/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/hlan-net/pico-se050/releases/tag/v0.1.0

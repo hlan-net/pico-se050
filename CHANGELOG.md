@@ -7,6 +7,35 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+### Added
+
+- Platform SCP03 (`se050_scp03.h`): `se050_scp03_open` selects the applet
+  and opens a channel encrypted and authenticated both ways (security
+  level 33h); the commands of `se050_apdu.h` then go through it. After
+  any failure in the channel no command is sent, in the clear or not,
+  until it is opened again. Run once on an SE050E2. Answers with a status
+  word other than 9000 are not authenticated (see `se050_scp03.h`).
+- `PICO_SE050_SCP03` (CMake, default ON) and `SE050_NO_SCP03`: build
+  without the channel.
+- `se050_t1_transceive_at_most_once`: as `_once`, but a command is not
+  sent again even when the chip asks for it.
+- AES-128 and AES-CMAC (`se050_aes.h`) for SCP03, without a lookup that
+  depends on a secret.
+- `examples/pico_scp03`: opens the channel with the SE050E's published
+  default keys and reads through it, once per power-up and not again
+  after a failure; drives ENA if `ENA_PIN` is set.
+- The model of the chip knows SCP03, and checks that a command in the
+  channel is, in the clear, one that may reach the chip.
+
+### Changed
+
+- `struct se050_t1` has a new field, `scp03`, and `se050_select` is
+  refused while a channel is attached.
+- New error codes `SE050_ERR_SCP03_AUTH`, `SE050_ERR_SCP03_MAC` and
+  `SE050_ERR_SCP03_CLOSED`.
+- The trace hook is called for a block written only once the chip has
+  acknowledged it, no longer on the first attempt.
+
 ## [0.1.0] - 2026-12-18
 
 The first release.

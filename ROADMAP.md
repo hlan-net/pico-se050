@@ -5,8 +5,9 @@ join the library only once they have run on a part.
 
 1. **Platform SCP03**: an encrypted and authenticated channel to the chip
    (GlobalPlatform SCP03), so that the bus no longer has to be trusted.
-   Planned with the application's own keys, not the default platform
-   keys, which are published.
+   Written, tested against the model and run once on an SE050E2
+   (`src/se050_scp03.c`). Next: changing the platform keys to the
+   application's own (PUT KEY), since the defaults are published.
 2. **Key commands**: generate an EC P-256 key pair, read its public key,
    sign a digest and delete the key, once they have run on a part.
 3. **Command chaining**, for commands longer than one block (254 bytes).

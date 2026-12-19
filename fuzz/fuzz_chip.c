@@ -3,17 +3,20 @@
  * Fuzzing: the chip (or whatever sits on the bus in its place) answers
  * every read with bytes taken from the fuzzer's input, and every command
  * of se050_apdu.h is run against it. Whatever comes back, the library must
- * not read or write out of bounds, hang or crash. Also feeds the input to
- * se050_parse_attributes directly.
+ * not read or write out of bounds, hang or crash. Then the same through a
+ * Platform SCP03 opening and, should it get that far, the channel. Also
+ * feeds the input to se050_parse_attributes and to se050_scp03_unwrap
+ * directly.
  *
  *   clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
- *     -o build/fuzz_chip fuzz/fuzz_chip.c src/se050_t1.c src/se050_apdu.c
+ *     -o build/fuzz_chip fuzz/fuzz_chip.c src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c
  *   build/fuzz_chip -max_total_time=60
  */
 #include <stdint.h>
 #include <string.h>
 
 #include "se050_apdu.h"
+#include "se050_scp03.h"
 
 struct feed {
   const uint8_t *p;
@@ -80,5 +83,29 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   se050_check_object_exists(&t, 0x7FFF0201, &res, &sw);
   se050_read_attributes(&t, 0x7FFF0201, buf, sizeof(buf), &len, &sw);
   se050_t1_get_atr(&t, buf, sizeof(buf), &len);
+
+  {
+    static const uint8_t hc[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    struct se050_scp03_keys k;
+    struct se050_scp03 s;
+    uint8_t ans[SE050_RSP_MAX + SE050_SCP03_OVERHEAD];
+
+    memset(&k, 0x5A, sizeof(k));
+    se050_scp03_open(&t, &s, &k, hc, &sw);
+    se050_get_version(&t, buf, sizeof(buf), &len, &sw);
+    se050_get_random(&t, buf, 16, &sw);
+    se050_read_id_list(&t, 0, ids, 16, &n, &more, &sw);
+    se050_scp03_close(&t, &s);
+
+    /* an answer in the channel, straight from the input */
+    memset(&s, 0, sizeof(s));
+    se050_aes_init(&s.s_enc, k.enc);
+    se050_aes_init(&s.s_mac, k.mac);
+    se050_aes_init(&s.s_rmac, k.mac);
+    s.open = true;
+    len = size < sizeof(ans) ? size : sizeof(ans);
+    memcpy(ans, data, len);
+    se050_scp03_unwrap(&s, ans, &len);
+  }
   return 0;
 }

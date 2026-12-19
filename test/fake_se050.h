@@ -9,7 +9,8 @@
  *
  * It knows SELECT of the IoT applet, GetVersion, GetRandom,
  * ReadECCurveList, GetFreeMemory, ReadIDList, CheckObjectExists and
- * ReadAttributes, with a list of objects the test sets, and answers 6D00
+ * ReadAttributes, the same in a Platform SCP03 channel, and the two
+ * commands that open the channel, with a list of objects the test sets, and answers 6D00
  * to anything else (and counts it, in unknown_apdus and as forbidden).
  * Faults are switched on by the test. What the chip answers where the
  * sources say nothing (ReadAttributes of an object that is not there) is
@@ -28,7 +29,10 @@
  * 128 bytes, ReadECCurveList, GetFreeMemory of type 01, 02 or 03,
  * ReadIDList of any offset with filter FFh, CheckObjectExists or
  * ReadAttributes of any identifier, each with the bytes of se050_apdu.h
- * and nothing else. The list is written here again, byte by byte, not
+ * and nothing else; INITIALIZE UPDATE (80 50 <any key version> 00 08 and
+ * 8 bytes) and EXTERNAL AUTHENTICATE (84 82 33 00 10 and 16 bytes); and,
+ * while the channel is up, a command in it whose MAC verifies and whose
+ * content in the clear is one of the commands above other than SELECT. The list is written here again, byte by byte, not
  * taken from se050_apdu.c. A test that sends another command on purpose
  * sets any_apdu.
  */
@@ -40,6 +44,7 @@
 #include <stdint.h>
 
 #include "i2c_bus.h"
+#include "se050_aes.h"
 
 #define FAKE_SE050_LOG 64
 #define FAKE_SE050_OBJECTS 300
@@ -107,6 +112,21 @@ struct fake_se050 {
   void *ext_ctx;
   unsigned wtx_ext;
   uint32_t hold_ext_ms;      /* like hold_cmd_ms, for the commands ext answers (the chip's processing time) */
+  /* Platform SCP03, the chip's end (se050_scp03.c, items A to G). Written
+   * apart from se050_scp03.c; it shares only se050_aes.c, which the tests
+   * check against the published vectors first. Its key information
+   * (kvn, 03, 00) and 31-byte answer are as an SE050E2 answered
+   * (2026-12-19); its key diversification data, card challenges, and 6982
+   * for a command whose MAC does not verify are its own choices. */
+  uint8_t scp_enc[16], scp_mac[16]; /* the static keys; those of test/scp03_vectors.py after init */
+  uint8_t scp_kvn;                  /* their key version, 0Bh after init */
+  uint8_t scp_card_challenge[8];    /* the next card challenge; its last byte counts up after each use */
+  bool scp_seq;                     /* INITIALIZE UPDATE answers with a sequence counter too (34 bytes with the status word) */
+  bool scp_bad_cryptogram;          /* ... with a card cryptogram that does not verify */
+  uint8_t scp_info_kvn, scp_info_id; /* if not 0: the key version and SCP identifier its key information names */
+  uint16_t scp_auth_sw;             /* if not 0: EXTERNAL AUTHENTICATE is answered with this and fails */
+  unsigned scp_bad_rmac;            /* the next n answers in the channel carry a wrong R-MAC */
+  bool scp_bad_pad;                 /* answers in the channel have their data padded wrongly, under a good R-MAC */
 
   /* what happened */
   unsigned writes, reads, nacked_reads, nacked_writes;
@@ -122,6 +142,12 @@ struct fake_se050 {
   unsigned forbidden;              /* blocks written to it that are not on the list of allowed ones */
   uint8_t forbidden_pcb;           /* the PCB of the last of them */
   unsigned midchain_i_blocks;      /* I-blocks that arrived while a chained answer was unfinished */
+  unsigned scp_init_updates, scp_ext_auths; /* INITIALIZE UPDATE and EXTERNAL AUTHENTICATE taken */
+  unsigned scp_wrapped;            /* commands in the channel whose MAC verified */
+  unsigned scp_mac_fails;          /* ... whose MAC did not: the channel closes, 6982 */
+  bool scp_open;                   /* the channel is up */
+  uint8_t scp_plain[300];          /* the last command in the channel, in the clear */
+  size_t scp_plain_len;
   uint8_t last_apdu[300];
   size_t last_apdu_len;
   uint8_t pcb_in[FAKE_SE050_LOG];  /* PCB of every block received, in order */
@@ -143,6 +169,11 @@ struct fake_se050 {
   unsigned s_wtx_left;
   uint8_t s_pending_pcb;  /* the S request whose answer waits for a WTX answer; 0 if none */
   uint32_t ready_at;      /* no block can be read before fake.ms reaches this */
+  bool scp_pending;       /* INITIALIZE UPDATE answered, EXTERNAL AUTHENTICATE awaited */
+  uint8_t scp_ctx[16];    /* host challenge and card challenge */
+  struct se050_aes scp_s_enc, scp_s_mac, scp_s_rmac;
+  uint8_t scp_mcv[16];
+  uint8_t scp_counter[16];
 };
 
 void fake_se050_init(struct fake_se050 *f);

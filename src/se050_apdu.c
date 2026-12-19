@@ -113,6 +113,13 @@
 
 #include <string.h>
 
+#ifndef SE050_NO_SCP03
+#include "se050_scp03.h"
+#define RSP_EXTRA SE050_SCP03_OVERHEAD
+#else
+#define RSP_EXTRA 0
+#endif
+
 /* P2 of CheckObjectExists. 27h, and NOT 28h (DeleteObject) or 2Ah
  * (DeleteAll), which sit next to it under the same INS 04h. */
 #define P2_EXIST 0x27
@@ -179,13 +186,18 @@ void se050_cmd_read_attributes(uint32_t id, uint8_t cmd[11]) {
 const char *se050_strerror(int err) {
   if (err == SE050_ERR_SW) return "status word not 9000";
   if (err == SE050_ERR_FORMAT) return "answer of an unexpected form";
+  if (err == SE050_ERR_SCP03_AUTH) return "SCP03: card cryptogram did not verify";
+  if (err == SE050_ERR_SCP03_MAC) return "SCP03: answer did not verify, channel closed";
+  if (err == SE050_ERR_SCP03_CLOSED) return "SCP03: channel closed, nothing sent";
   return se050_t1_strerror(err);
 }
 
 /* The answer to the last command; shared, as the transport is not
  * reentrant either. Static rather than on the stack: the largest answer
- * taken is a list of identifiers. */
-static uint8_t rsp[SE050_RSP_MAX];
+ * taken is a list of identifiers. In an SCP03 channel the answer arrives
+ * encrypted, up to SE050_SCP03_OVERHEAD bytes longer, and is decrypted
+ * in place. */
+static uint8_t rsp[SE050_RSP_MAX + RSP_EXTRA];
 static size_t rsp_data_len;
 
 const uint8_t *se050_last_answer(size_t *len) {
@@ -201,8 +213,27 @@ static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size
   *sw = 0;
   *data_len = 0;
   rsp_data_len = 0;
-  r = se050_t1_transceive(t, cmd, cmd_len, rsp, sizeof(rsp), &len);
-  if (r != SE050_T1_OK) return r;
+#ifndef SE050_NO_SCP03
+  if (t && t->scp03) {
+    uint8_t wire[SE050_T1_INF_MAX];
+    size_t wire_len;
+
+    r = se050_scp03_wrap(t->scp03, cmd, cmd_len, wire, sizeof(wire), &wire_len);
+    if (r != SE050_T1_OK) return r;
+    r = se050_t1_transceive(t, wire, wire_len, rsp, sizeof(rsp), &len);
+    if (r != SE050_T1_OK) {
+      se050_scp03_fail(t->scp03); /* the chip's counter and ours may now differ */
+      return r;
+    }
+    r = se050_scp03_unwrap(t->scp03, rsp, &len);
+    if (r != SE050_T1_OK) return r;
+    if (len > SE050_RSP_MAX) return SE050_T1_ERR_OVERFLOW;
+  } else
+#endif
+  {
+    r = se050_t1_transceive(t, cmd, cmd_len, rsp, SE050_RSP_MAX, &len);
+    if (r != SE050_T1_OK) return r;
+  }
   if (len < 2) {
     rsp_data_len = len; /* no status word: the byte, if any, is kept for se050_last_answer */
     return SE050_ERR_FORMAT;
@@ -260,6 +291,8 @@ int se050_select(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uin
   int r;
 
   *len = 0;
+  *sw = 0;
+  if (t && t->scp03) return SE050_T1_ERR_ARG; /* it would end the channel */
   r = exchange(t, se050_cmd_select, sizeof(se050_cmd_select), &n, sw);
   if (r != SE050_T1_OK) return r;
   if (n > cap) return SE050_T1_ERR_OVERFLOW;

@@ -98,6 +98,8 @@ struct se050_t1_stats {
   uint32_t waited_ms;    /* delays asked of the bus */
 };
 
+struct se050_scp03;
+
 struct se050_t1 {
   struct i2c_bus bus;
   uint8_t addr;
@@ -112,7 +114,9 @@ struct se050_t1 {
   void (*idle)(void *ctx);
   void *idle_ctx;
   /* Called with every block written to and read from the chip, whole, if
-   * set. A damaged block is passed as it was read. */
+   * set: a block written once the chip has acknowledged it (an attempt
+   * the bus reports as failed is counted in stats, not traced), a block
+   * read as it was read, damaged or not. */
   void (*trace)(void *ctx, bool to_chip, const uint8_t *frame, size_t len);
   void *trace_ctx;
   struct se050_t1_stats stats;
@@ -126,6 +130,10 @@ struct se050_t1 {
    * was refused. See se050_t1.c, P. */
   bool outcome_unknown;
   int cause; /* with outcome_unknown: the error that ended the call */
+  /* The Platform SCP03 channel the commands of se050_apdu.h go through,
+   * set by se050_scp03_open and cleared by se050_scp03_close (se050_scp03.h);
+   * NULL: in the clear. The transport itself does not look at it. */
+  struct se050_scp03 *scp03;
 
   /* internal */
   uint32_t left_ms;
@@ -138,6 +146,7 @@ struct se050_t1 {
   size_t last_len;
   bool last_is_cmd;                 /* that block is a command (an I-block), not an R-block or an answer to WTX */
   bool once;                        /* in se050_t1_transceive_once: the command's write is not tried again */
+  bool at_most_once;                /* in se050_t1_transceive_at_most_once: nor sent again when the chip asks */
 };
 
 /* Take the bus. Sends nothing. SE050_T1_ERR_ARG if the bus lacks read,
@@ -188,6 +197,14 @@ int se050_t1_transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, 
  * returns them. */
 int se050_t1_transceive_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
                              size_t *rsp_len);
+
+/* As se050_t1_transceive_once, without its one exception: a command the
+ * chip asks for again with an R-block that names it is not sent again; the
+ * call fails with SE050_T1_ERR_UNKNOWN (cause SE050_T1_ERR_CRC). For a
+ * command that must reach the chip once or not at all, such as EXTERNAL
+ * AUTHENTICATE (se050_scp03.c). */
+int se050_t1_transceive_at_most_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp,
+                                     size_t cap, size_t *rsp_len);
 
 /* The CRC of a block, as it is sent: first byte, then second. Exposed for
  * the tests and the fake chip. */

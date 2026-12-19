@@ -4,7 +4,7 @@
  * (se050_apdu.c), against a model of the chip's end of the protocol
  * (fake_se050.c). Run on the development machine with "make test", or:
  *
- *   cc -Wall -Wextra -O2 -Isrc -o /tmp/test_se050 test/test_se050.c test/fake_se050.c src/se050_t1.c src/se050_apdu.c && /tmp/test_se050
+ *   cc -Wall -Wextra -O2 -Isrc -o /tmp/test_se050 test/test_se050.c test/fake_se050.c src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c && /tmp/test_se050
  *
  * The model is written from the same sources as the transport: these tests
  * show that the transport does what it intends, not that the chip agrees.
@@ -12,7 +12,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "se050_aes.h"
 #include "se050_apdu.h"
+#include "se050_scp03.h"
 #include "se050_t1.h"
 #include "fake_se050.h"
 
@@ -1557,6 +1559,352 @@ static void test_outcome(void) {
   check("no block outside the allowed set in these tests", forbidden_total + fake.forbidden == 0);
 }
 
+/* ---- AES, CMAC and Platform SCP03 ------------------------------------------ */
+
+static int hex_eq(const uint8_t *a, const char *hex) {
+  size_t i, n = strlen(hex) / 2;
+  unsigned v;
+
+  for (i = 0; i < n; i++) {
+    if (sscanf(hex + 2 * i, "%2x", &v) != 1 || a[i] != v) return 0;
+  }
+  return 1;
+}
+
+static void test_aes(void) {
+  static const uint8_t k2[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+                                 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c};
+  static const uint8_t m[64] = {
+      0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
+      0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c, 0x9e, 0xb7, 0x6f, 0xac, 0x45, 0xaf, 0x8e, 0x51,
+      0x30, 0xc8, 0x1c, 0x46, 0xa3, 0x5c, 0xe4, 0x11, 0xe5, 0xfb, 0xc1, 0x19, 0x1a, 0x0a, 0x52, 0xef,
+      0xf6, 0x9f, 0x24, 0x45, 0xdf, 0x4f, 0x9b, 0x17, 0xad, 0x2b, 0x41, 0x7b, 0xe6, 0x6c, 0x37, 0x10};
+  /* RFC 4493 section 4: the tags of the first 0, 16, 40 and 64 bytes of m */
+  static const char *const tags[4] = {"bb1d6929e95937287fa37d129b756746", "070a16b46b4d4144f79bdd9dd04a287c",
+                                      "dfa66747de9ae63030ca32611497c827", "51f0bebf7e3b9d92fc49741779363cfe"};
+  static const size_t lens[4] = {0, 16, 40, 64};
+  struct se050_aes k;
+  struct se050_cmac c;
+  uint8_t key[16], pt[16], ct[16], back[16], tag[16];
+  int i, ok;
+
+  for (i = 0; i < 16; i++) {
+    key[i] = (uint8_t) i;
+    pt[i] = (uint8_t) (0x11 * i);
+  }
+  se050_aes_init(&k, key);
+  se050_aes_encrypt(&k, pt, ct);
+  check("AES-128: FIPS 197 C.1", hex_eq(ct, "69c4e0d86a7b0430d8cdb78070b4c55a"));
+  se050_aes_decrypt(&k, ct, back);
+  check("AES-128: FIPS 197 C.1, decrypted back", !memcmp(back, pt, 16));
+  se050_aes_init(&k, k2);
+  se050_aes_encrypt(&k, m, ct);
+  check("AES-128: SP 800-38A F.1.1, first block", hex_eq(ct, "3ad77bb40d7a3660a89ecaf32466ef97"));
+  se050_aes_decrypt(&k, ct, back);
+  check("AES-128: SP 800-38A F.1.1, decrypted back", !memcmp(back, m, 16));
+  for (ok = 1, i = 0; i < 4; i++) {
+    se050_cmac_init(&c, &k);
+    se050_cmac_update(&c, m, lens[i]);
+    se050_cmac_final(&c, tag);
+    ok &= hex_eq(tag, tags[i]);
+  }
+  check("AES-CMAC: RFC 4493, the four examples", ok);
+  for (ok = 1, i = 0; i < 4; i++) { /* the same, given byte by byte and in uneven pieces */
+    size_t j;
+
+    se050_cmac_init(&c, &k);
+    for (j = 0; j < lens[i]; j += (j % 3) + 1) se050_cmac_update(&c, m + j, (j % 3) + 1 < lens[i] - j ? (j % 3) + 1 : lens[i] - j);
+    se050_cmac_final(&c, tag);
+    ok &= hex_eq(tag, tags[i]);
+  }
+  check("AES-CMAC: RFC 4493, given in pieces", ok);
+}
+
+/* The keys and challenges of test/scp03_vectors.py; the model's keys after init. */
+static void scp_keys(struct se050_scp03_keys *k) {
+  int i;
+
+  for (i = 0; i < 16; i++) {
+    k->enc[i] = (uint8_t) (0x40 + i);
+    k->mac[i] = (uint8_t) (0x50 + i);
+  }
+  k->kvn = 0x0B;
+}
+
+static const uint8_t host_challenge[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+
+static struct se050_scp03 scp;
+
+static int scp_open(void) {
+  struct se050_scp03_keys k;
+  uint16_t sw;
+
+  scp_keys(&k);
+  return se050_scp03_open(&t, &scp, &k, host_challenge, &sw);
+}
+
+/* The bytes test/scp03_vectors.py computes, with Python's "cryptography",
+ * apart from this code and the model. */
+static void test_scp03_vectors(void) {
+  static const uint8_t ext_auth[21] = {0x84, 0x82, 0x33, 0x00, 0x10, 0xb4, 0x13, 0x66, 0x99, 0x96, 0x32,
+                                       0xa7, 0xe1, 0xa6, 0x96, 0xd3, 0x18, 0x56, 0xbd, 0xc6, 0x33};
+  static const uint8_t get_version[13] = {0x84, 0x04, 0x00, 0x20, 0x08, 0xf4, 0xcb, 0xde, 0x55, 0x81, 0xb8, 0x05, 0x7f};
+  static const uint8_t version_answer[26] = {0xfa, 0x91, 0x69, 0x92, 0xcd, 0x64, 0x7a, 0x59, 0x50,
+                                             0x23, 0x39, 0xbc, 0x1f, 0xa6, 0xca, 0x3b, 0xea, 0xb3,
+                                             0x14, 0x33, 0x80, 0x00, 0xfe, 0x5b, 0x90, 0x00};
+  static const uint8_t get_random[33] = {0x84, 0x04, 0x00, 0x49, 0x00, 0x00, 0x18, 0xf8, 0x9c, 0xd2, 0x94,
+                                         0x41, 0x64, 0x0d, 0x39, 0xc8, 0xb8, 0x11, 0xa8, 0x4a, 0x7c, 0x60,
+                                         0x29, 0xb3, 0x58, 0x2e, 0x2f, 0x82, 0x36, 0x6e, 0xd8, 0x00, 0x00};
+  static const uint8_t random_answer[42] = {0xf2, 0x82, 0xbd, 0x6d, 0x3f, 0x29, 0x01, 0xe0, 0xa9, 0x76, 0x37,
+                                            0x19, 0xa5, 0x02, 0x12, 0x77, 0x14, 0x91, 0x13, 0x3e, 0xb7, 0xf9,
+                                            0x25, 0x10, 0x54, 0x40, 0xa5, 0x27, 0x8a, 0xd2, 0x5c, 0xf0, 0x99,
+                                            0x80, 0xf7, 0xba, 0x96, 0x7d, 0xdc, 0xbc, 0x90, 0x00};
+  static const uint8_t init_update[13] = {0x80, 0x50, 0x0B, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8};
+  uint8_t data[64];
+  size_t len;
+  uint16_t sw;
+  int i, ok;
+
+  start();
+  check("SCP03: opens against the model", scp_open() == SE050_T1_OK && scp.open && t.scp03 == &scp);
+  check("SCP03: SELECT, INITIALIZE UPDATE, EXTERNAL AUTHENTICATE: three commands", fake.apdus == 3 &&
+                                                                                      fake.scp_init_updates == 1 &&
+                                                                                      fake.scp_ext_auths == 1 && fake.scp_open);
+  check("SCP03: the applet's version kept, and the counter rule of 4.3 and later",
+        scp.version_len == 7 && !memcmp(scp.version, fake.version, 7) && scp.every_command);
+  check("SCP03: key information from INITIALIZE UPDATE", scp.key_info[0] == 0x0B && scp.key_info[1] == 0x03);
+  check("SCP03: EXTERNAL AUTHENTICATE as test/scp03_vectors.py has it",
+        fake.last_apdu_len == 21 && !memcmp(fake.last_apdu, ext_auth, 21));
+  fake.raw_answer = version_answer; /* the model's own answer replaced by the script's */
+  fake.raw_answer_len = sizeof(version_answer);
+  check("SCP03: GetVersion in the channel: ok", se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK &&
+                                                    sw == 0x9000);
+  check("SCP03: GetVersion as the script has it", fake.last_apdu_len == 13 && !memcmp(fake.last_apdu, get_version, 13));
+  check("SCP03: the script's answer decrypted to the version", len == 7 && !memcmp(data, fake.version, 7));
+  fake.raw_answer = random_answer;
+  fake.raw_answer_len = sizeof(random_answer);
+  check("SCP03: GetRandom of 16 in the channel: ok", se050_get_random(&t, data, 16, &sw) == SE050_T1_OK && sw == 0x9000);
+  check("SCP03: GetRandom as the script has it (extended Lc, Le 00 00)",
+        fake.last_apdu_len == 33 && !memcmp(fake.last_apdu, get_random, 33));
+  for (ok = 1, i = 0; i < 16; i++) ok &= data[i] == (uint8_t) (0x10 + i);
+  check("SCP03: the script's answer decrypted to the bytes", ok);
+  check("SCP03: the model took both commands in the clear as they are without the channel",
+        fake.scp_wrapped == 2 && fake.scp_plain_len == 13 && fake.scp_plain[0] == 0x80 && fake.scp_plain[3] == 0x49);
+  check("SCP03: the model's answers would have matched the script's (the next command still verifies)",
+        se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK && len == 7);
+  se050_scp03_close(&t, &scp);
+
+  start();
+  fake.any_apdu = 1;
+  {
+    uint8_t rsp[64];
+
+    se050_t1_transceive(&t, init_update, sizeof(init_update), rsp, sizeof(rsp), &len);
+    check("SCP03: the model's card cryptogram is the script's",
+          len == 31 && hex_eq(rsp + 21, "ec7baa7a71641f18") && rsp[len - 2] == 0x90);
+  }
+}
+
+static void test_scp03(void) {
+  uint8_t data[300];
+  uint32_t ids[8], bytes;
+  size_t len, n;
+  uint16_t sw;
+  uint8_t more, result;
+  bool or_more;
+  struct se050_scp03_keys k;
+  unsigned before;
+
+  /* every command of se050_apdu.h through the channel */
+  start();
+  check("SCP03: open", scp_open() == SE050_T1_OK);
+  check("SCP03: GetVersion", se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK && len == 7 &&
+                                 !memcmp(data, fake.version, 7));
+  check("SCP03: GetRandom 128 (an answer chained over two blocks)",
+        se050_get_random(&t, data, 128, &sw) == SE050_T1_OK && data[0] == 0x10 && data[127] == (uint8_t) (0x10 + 127));
+  check("SCP03: ReadECCurveList", se050_read_ec_curve_list(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK &&
+                                      len == 17 && data[2] == 0x02);
+  check("SCP03: GetFreeMemory", se050_get_free_memory(&t, SE050_MEM_TRANSIENT_RESET, &bytes, &or_more, &sw) ==
+                                        SE050_T1_OK &&
+                                    bytes == 0x0F00 && !or_more);
+  check("SCP03: ReadIDList", se050_read_id_list(&t, 0, ids, 8, &n, &more, &sw) == SE050_T1_OK && n == 3 &&
+                                 ids[0] == 0x7FFF0201 && more == SE050_NO_MORE);
+  check("SCP03: CheckObjectExists", se050_check_object_exists(&t, 0x7FFF0206, &result, &sw) == SE050_T1_OK &&
+                                        result == SE050_RESULT_SUCCESS);
+  check("SCP03: ReadAttributes", se050_read_attributes(&t, 0x7FFF0206, data, sizeof(data), &len, &sw) == SE050_T1_OK &&
+                                     len == 28);
+  check("SCP03: all seven went through the channel", fake.scp_wrapped == 7 && fake.scp_mac_fails == 0);
+  before = fake.apdus;
+  check("SCP03: SELECT refused while the channel is attached, nothing sent",
+        se050_select(&t, data, sizeof(data), &len, &sw) == SE050_T1_ERR_ARG && fake.apdus == before);
+  fake.sw_id = 0x7FFF0206;
+  fake.sw_id_sw = 0x6A82;
+  check("SCP03: an error status word comes through as SE050_ERR_SW",
+        se050_check_object_exists(&t, 0x7FFF0206, &result, &sw) == SE050_ERR_SW && sw == 0x6A82);
+  fake.sw_id_sw = 0;
+  check("SCP03: ... and the channel stays in step: the next command verifies",
+        se050_get_random(&t, data, 16, &sw) == SE050_T1_OK && scp.open);
+  se050_scp03_close(&t, &scp);
+  check("SCP03: closed: detached, keys wiped", t.scp03 == NULL && !scp.open);
+  check("SCP03: in the clear again after close", se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK &&
+                                                     fake.last_apdu[0] == 0x80);
+
+  /* an applet before 4.3: the counter steps only with data */
+  start();
+  fake.version[0] = 3;
+  fake.version[1] = 1;
+  check("SCP03, applet 3.1: open, the older counter rule", scp_open() == SE050_T1_OK && !scp.every_command);
+  check("SCP03, applet 3.1: commands with and without data, in turn",
+        se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK &&
+            se050_get_random(&t, data, 16, &sw) == SE050_T1_OK &&
+            se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK &&
+            se050_check_object_exists(&t, 1, &result, &sw) == SE050_T1_OK &&
+            se050_read_ec_curve_list(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK);
+  se050_scp03_close(&t, &scp);
+
+  /* INITIALIZE UPDATE with a sequence counter: 34 bytes */
+  start();
+  fake.scp_seq = 1;
+  check("SCP03: INITIALIZE UPDATE of 34 bytes taken", scp_open() == SE050_T1_OK && scp.open);
+  se050_scp03_close(&t, &scp);
+
+  /* the wrong keys */
+  start();
+  scp_keys(&k);
+  k.mac[0] ^= 1;
+  check("SCP03, wrong keys: SE050_ERR_SCP03_AUTH",
+        se050_scp03_open(&t, &scp, &k, host_challenge, &sw) == SE050_ERR_SCP03_AUTH && !scp.open);
+  check("SCP03, wrong keys: EXTERNAL AUTHENTICATE never sent", fake.scp_ext_auths == 0 && fake.apdus == 2);
+  check("SCP03, wrong keys: the commands are refused, nothing in the clear",
+        se050_get_random(&t, data, 16, &sw) == SE050_ERR_SCP03_CLOSED && fake.apdus == 2);
+  check("SCP03, wrong keys: SELECT refused too", se050_select(&t, data, sizeof(data), &len, &sw) == SE050_T1_ERR_ARG);
+  check("SCP03: opening again with the right keys works", scp_open() == SE050_T1_OK && scp.open &&
+                                                              se050_get_random(&t, data, 16, &sw) == SE050_T1_OK);
+  se050_scp03_close(&t, &scp);
+
+  start();
+  fake.scp_info_id = 0x02;
+  check("SCP03: key information that names SCP02: SE050_ERR_FORMAT, nothing more sent",
+        scp_open() == SE050_ERR_FORMAT && fake.scp_ext_auths == 0 && fake.apdus == 2 && !scp.open);
+  se050_scp03_close(&t, &scp);
+  start();
+  fake.scp_info_kvn = 0x0C;
+  check("SCP03: key information that names another key version: SE050_ERR_FORMAT",
+        scp_open() == SE050_ERR_FORMAT && fake.scp_ext_auths == 0 && !scp.open);
+  se050_scp03_close(&t, &scp);
+
+  start();
+  fake.scp_bad_cryptogram = 1;
+  check("SCP03: a card cryptogram that does not verify: SE050_ERR_SCP03_AUTH, nothing more sent",
+        scp_open() == SE050_ERR_SCP03_AUTH && fake.scp_ext_auths == 0 && fake.apdus == 2);
+  se050_scp03_close(&t, &scp);
+
+  start();
+  scp_keys(&k);
+  k.kvn = 0x0C;
+  check("SCP03: a key version the chip has not: SE050_ERR_SW 6A88",
+        se050_scp03_open(&t, &scp, &k, host_challenge, &sw) == SE050_ERR_SW && sw == 0x6A88 && !scp.open);
+  se050_scp03_close(&t, &scp);
+
+  start();
+  fake.scp_auth_sw = 0x6982;
+  check("SCP03: EXTERNAL AUTHENTICATE refused: SE050_ERR_SW, not open", scp_open() == SE050_ERR_SW && !scp.open);
+  check("SCP03: ... and the commands are refused", se050_get_random(&t, data, 16, &sw) == SE050_ERR_SCP03_CLOSED);
+  se050_scp03_close(&t, &scp);
+
+  /* answers that do not verify */
+  start();
+  scp_open();
+  fake.scp_bad_rmac = 1;
+  check("SCP03: a wrong R-MAC: SE050_ERR_SCP03_MAC", se050_get_random(&t, data, 16, &sw) == SE050_ERR_SCP03_MAC);
+  check("SCP03: ... the channel closed on this side", !scp.open && t.scp03 == &scp);
+  before = fake.apdus;
+  check("SCP03: ... and nothing goes out after it, in the clear or not",
+        se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_SCP03_CLOSED && fake.apdus == before);
+  check("SCP03: ... until it is opened again", scp_open() == SE050_T1_OK &&
+                                                   se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK);
+  {
+    static const uint8_t forged[] = {0x41, 0x02, 0x00, 0x10, 0x90, 0x00}; /* an answer in the clear */
+    static const uint8_t short_mac[] = {0x01, 0x02, 0x03, 0x90, 0x00};
+    static const uint8_t error_long[] = {0x01, 0x02, 0x03, 0x69, 0x82};
+
+    fake.raw_answer = forged;
+    fake.raw_answer_len = sizeof(forged);
+    check("SCP03: an answer in the clear in place of the real one: SE050_ERR_SCP03_MAC",
+          se050_get_random(&t, data, 2, &sw) == SE050_ERR_SCP03_MAC && !scp.open);
+    scp_open();
+    fake.raw_answer = short_mac;
+    fake.raw_answer_len = sizeof(short_mac);
+    check("SCP03: 9000 with fewer than 8 bytes before it: SE050_ERR_SCP03_MAC",
+          se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_SCP03_MAC && !scp.open);
+    scp_open();
+    fake.raw_answer = error_long;
+    fake.raw_answer_len = sizeof(error_long);
+    check("SCP03: an error status word with data before it: SE050_ERR_FORMAT, closed",
+          se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_FORMAT && !scp.open);
+  }
+  scp_open();
+  fake.scp_bad_pad = 1;
+  check("SCP03: bad padding under a good R-MAC: SE050_ERR_SCP03_MAC",
+        se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_ERR_SCP03_MAC && !scp.open);
+  fake.scp_bad_pad = 0;
+
+  /* the transport fails in the channel */
+  scp_open();
+  fake.mute = 1;
+  t.budget_ms = 300;
+  check("SCP03: the chip goes silent: a transport error", se050_get_version(&t, data, sizeof(data), &len, &sw) ==
+                                                              SE050_T1_ERR_TIMEOUT);
+  check("SCP03: ... the channel closed on this side", !scp.open);
+  fake_se050_power_cycle(&fake);
+  t.budget_ms = SE050_T1_BUDGET_MS;
+  check("SCP03: after the power comes back, the channel opens again",
+        scp_open() == SE050_T1_OK && se050_get_random(&t, data, 16, &sw) == SE050_T1_OK);
+  se050_scp03_close(&t, &scp);
+
+  /* damaged blocks under the channel: T=1 repairs them, the channel does not notice */
+  start();
+  scp_open();
+  fake.corrupt_each = 1;
+  check("SCP03: every block damaged once: still ok", se050_get_random(&t, data, 128, &sw) == SE050_T1_OK &&
+                                                         se050_read_id_list(&t, 0, ids, 8, &n, &more, &sw) == SE050_T1_OK);
+  fake.corrupt_each = 0;
+  se050_scp03_close(&t, &scp);
+
+  /* EXTERNAL AUTHENTICATE goes out once or not at all */
+  {
+    static const uint8_t get_version[5] = {0x80, 0x04, 0x00, 0x20, 0x00};
+    uint8_t rsp[64];
+    unsigned traced_before;
+
+    start();
+    fake.r_instead = 1;
+    fake.r_instead_pcb = 0x81; /* the chip asks for the command again, naming it */
+    check("at most once: the chip asks for the command again: SE050_T1_ERR_UNKNOWN, cause CRC, not sent again",
+          se050_t1_transceive_at_most_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_UNKNOWN &&
+              t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == 1 && fake.apdus == 0);
+    start();
+    fake.r_instead = 1;
+    fake.r_instead_pcb = 0x81;
+    check("... where se050_t1_transceive_once sends it again, as the protocol asks",
+          se050_t1_transceive_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_OK && fake.i_blocks_in == 2);
+
+    /* the trace shows only blocks the chip acknowledged */
+    start();
+    fake.write_nacks = 2;
+    traced_out = 0;
+    t.trace = count_out;
+    traced_before = traced_out;
+    check("trace: a command written at the third attempt is traced once",
+          random16() == SE050_T1_OK && traced_out == traced_before + 1 && t.stats.write_nacks == 2);
+    t.trace = NULL;
+  }
+
+  check("SCP03: se050_strerror knows the three errors",
+        strstr(se050_strerror(SE050_ERR_SCP03_AUTH), "SCP03") && strstr(se050_strerror(SE050_ERR_SCP03_MAC), "SCP03") &&
+            strstr(se050_strerror(SE050_ERR_SCP03_CLOSED), "SCP03"));
+}
+
 int main(void) {
   test_crc();
   test_init();
@@ -1567,6 +1915,9 @@ int main(void) {
   test_outcome();
   test_review();
   test_object_bytes();
+  test_aes();
+  test_scp03_vectors();
+  test_scp03();
   reinit();
   if (forbidden_total) printf("     the last block that was not allowed had PCB %02x\n", forbidden_last);
   check("in all of the tests, no block outside the allowed list was written to the chip", forbidden_total == 0);

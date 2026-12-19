@@ -23,6 +23,13 @@
  * this file on purpose, so that an image built with only these eight
  * cannot change the chip.
  *
+ * When a Platform SCP03 channel is attached to the transport
+ * (se050_scp03.h), every command here but SELECT goes through it, and
+ * SELECT is refused (SE050_T1_ERR_ARG): selecting again would end the
+ * channel on the chip. Built with SE050_NO_SCP03 defined, this file
+ * leaves the channel out and needs neither se050_scp03.c nor
+ * se050_aes.c; t->scp03 must then stay NULL.
+ *
  * The answers share one buffer of SE050_RSP_MAX bytes inside se050_apdu.c,
  * so these functions are not reentrant, as the transport is not.
  */
@@ -55,6 +62,10 @@ enum {
   /* in addition to the SE050_T1_ERR_* codes */
   SE050_ERR_SW = -20,     /* the chip answered with a status word other than 9000; see *sw */
   SE050_ERR_FORMAT = -21, /* an answer that does not have the expected form */
+  /* Platform SCP03 (se050_scp03.h) */
+  SE050_ERR_SCP03_AUTH = -22,   /* the card cryptogram did not verify: wrong keys, or not the chip */
+  SE050_ERR_SCP03_MAC = -23,    /* an answer's MAC or padding did not verify; the channel is closed */
+  SE050_ERR_SCP03_CLOSED = -24, /* the channel was closed by an earlier failure; nothing was sent */
 };
 
 /* The exact command bytes, for reports and tests. */
@@ -66,7 +77,8 @@ extern const uint8_t se050_cmd_get_free_memory[3][8];
 
 /* SELECT the IoT applet. The answer's data (before the status word) goes to
  * data; NXP's middleware reads it as the applet's version. *sw is the status word, or
- * 0 if none came. */
+ * 0 if none came. Refused with SE050_T1_ERR_ARG, nothing sent, while an
+ * SCP03 channel is attached (se050_scp03_open selects by itself). */
 int se050_select(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uint16_t *sw);
 
 /* GetVersion: the contents of TLV tag 41h of the answer go to data. */

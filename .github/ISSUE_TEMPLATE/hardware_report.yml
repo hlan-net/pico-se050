@@ -1,0 +1,61 @@
+name: Ran on a part
+description: Tell what happened when you ran pico-se050 on a real SE050, whether it worked or not.
+labels: [hardware report]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The tests run against a model written from the same sources as the code, so they cannot show
+        that a chip agrees. Every run on a real part helps: `docs/se050.md` records what has been seen
+        on which part. Reports that something worked are as welcome as failures.
+  - type: input
+    id: version
+    attributes:
+      label: pico-se050 version or commit
+      placeholder: v0.2.0
+    validations:
+      required: true
+  - type: input
+    id: part
+    attributes:
+      label: Secure element and board
+      description: The exact part (for example SE050E2, SE050C1) and the board.
+      placeholder: SE050E2 on an OM-SE050ARD-E
+    validations:
+      required: true
+  - type: input
+    id: applet
+    attributes:
+      label: Applet version
+      description: What GetVersion returned, if you have it.
+      placeholder: 7.2.0
+  - type: input
+    id: mcu
+    attributes:
+      label: Microcontroller, port and I2C speed
+      placeholder: RP2040 (Pico), port/pico, 400 kHz
+    validations:
+      required: true
+  - type: textarea
+    id: ran
+    attributes:
+      label: What you ran
+      description: Which example or commands, and whether through a Platform SCP03 channel.
+      placeholder: examples/pico_info, then examples/pico_scp03 with NXP's default keys.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What the chip answered
+      description: The output, and anything that differed from what the library or `docs/se050.md` expects.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: The output above contains no secret keys or other private data.
+          required: true

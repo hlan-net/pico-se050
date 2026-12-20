@@ -1,0 +1,70 @@
+name: Bug report
+description: Something in the driver, the transport or a port does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. For a security problem, do not open a public issue:
+        use "Report a security problem" on the previous page instead.
+  - type: input
+    id: version
+    attributes:
+      label: pico-se050 version or commit
+      description: "`PICO_SE050_VERSION_STRING`, a tag such as v0.2.0, or a commit hash."
+      placeholder: v0.2.0
+    validations:
+      required: true
+  - type: input
+    id: part
+    attributes:
+      label: Secure element and board
+      description: The exact part and the board it sits on, or "model only" if it happens against `test/fake_se050.c`.
+      placeholder: SE050E2 on an OM-SE050ARD-E
+    validations:
+      required: true
+  - type: input
+    id: mcu
+    attributes:
+      label: Microcontroller, port and I2C speed
+      placeholder: RP2350 (Pico 2), port/pico, Pico SDK 2.3.1, 400 kHz
+    validations:
+      required: true
+  - type: dropdown
+    id: scp03
+    attributes:
+      label: Platform SCP03
+      options:
+        - Not used
+        - Used, with NXP's default keys
+        - Used, with other keys
+        - Built without SCP03 (PICO_SE050_SCP03=OFF / SE050_NO_SCP03)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The call that failed, the error it returned (`se050_strerror`), and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest code or steps that show it. Say whether it happens every time.
+  - type: textarea
+    id: trace
+    attributes:
+      label: Block trace
+      description: |
+        If you can, the blocks to and from the chip (`t.trace`). Remove anything secret first:
+        keys, and data you do not want to be public.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: The trace and text above contain no secret keys or other private data.
+          required: true

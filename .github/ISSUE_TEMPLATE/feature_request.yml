@@ -1,0 +1,35 @@
+name: Feature request or question
+description: Suggest a command, a port or a change, or ask how something works.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please look at [ROADMAP.md](https://github.com/hlan-net/pico-se050/blob/main/ROADMAP.md) first.
+        Commands that change the chip (create, use or delete keys or objects) join the library only
+        after they have run on a part; see CONTRIBUTING.md, "Commands that change the chip".
+  - type: textarea
+    id: what
+    attributes:
+      label: What you would like
+      description: The command, port or change, or your question.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What you need it for
+      description: The use behind it. It helps decide how it should work.
+  - type: textarea
+    id: sources
+    attributes:
+      label: Sources
+      description: Any NXP document or public reference that describes the command or behaviour (document and section).
+  - type: dropdown
+    id: hardware
+    attributes:
+      label: Could you try it on a part?
+      options:
+        - "Yes"
+        - "No"
+        - Not applicable

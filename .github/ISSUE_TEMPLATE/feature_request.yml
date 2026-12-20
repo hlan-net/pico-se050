@@ -7,7 +7,7 @@ body:
       value: |
         Please look at [ROADMAP.md](https://github.com/hlan-net/pico-se050/blob/main/ROADMAP.md) first.
         Commands that change the chip (create, use or delete keys or objects) join the library only
-        after they have run on a part; see CONTRIBUTING.md, "Commands that change the chip".
+        after they have run on a part; see [CONTRIBUTING.md, "Commands that change the chip"](https://github.com/hlan-net/pico-se050/blob/main/CONTRIBUTING.md#commands-that-change-the-chip).
   - type: textarea
     id: what
     attributes:

@@ -1793,6 +1793,22 @@ static void test_scp03(void) {
   check("SCP03: key information that names another key version: SE050_ERR_FORMAT",
         scp_open() == SE050_ERR_FORMAT && fake.scp_ext_auths == 0 && !scp.open);
   se050_scp03_close(&t, &scp);
+  start();
+  fake.scp_info_i_set = true;
+  fake.scp_info_i = 0x70;
+  check("#12: key information with an i parameter other than 00h: SE050_ERR_FORMAT, EXTERNAL AUTHENTICATE not sent",
+        scp_open() == SE050_ERR_FORMAT && fake.scp_ext_auths == 0 && fake.apdus == 2 && !scp.open);
+  check("... the byte is kept for the caller to report", scp.key_info[0] == 0x0B && scp.key_info[1] == 0x03 &&
+                                                            scp.key_info[2] == 0x70);
+  check("... and nothing goes out in the clear after it",
+        se050_get_random(&t, data, 16, &sw) == SE050_ERR_SCP03_CLOSED && fake.apdus == 2);
+  se050_scp03_close(&t, &scp);
+  start();
+  fake.scp_info_i_set = true;
+  fake.scp_info_i = SE050_SCP03_I_SEEN;
+  check("#12: the i parameter seen on a part, 00h: opens", scp_open() == SE050_T1_OK && scp.open &&
+                                                             scp.key_info[2] == 0x00);
+  se050_scp03_close(&t, &scp);
 
   start();
   fake.scp_bad_cryptogram = 1;

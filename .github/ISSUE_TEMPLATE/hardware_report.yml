@@ -36,6 +36,15 @@ body:
       placeholder: RP2040 (Pico), port/pico, 400 kHz
     validations:
       required: true
+  - type: input
+    id: key_info
+    attributes:
+      label: SCP03 key information
+      description: >-
+        If you opened a Platform SCP03 channel, or tried to: the three bytes of `key_info`
+        (examples/pico_scp03 prints them as "key information"), whether the open worked or not.
+        The library takes only the i parameter (third byte) 00h seen so far; other values are wanted.
+      placeholder: 0b 03 00
   - type: textarea
     id: ran
     attributes:

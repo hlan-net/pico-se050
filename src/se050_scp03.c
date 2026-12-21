@@ -37,8 +37,10 @@
  *    status word: 31 or 34 bytes in all, nothing else is taken ([SCP] 536 to
  *    549). The key information is key version, SCP identifier, i
  *    parameter (GlobalPlatform; [P&T] does not check it). This code takes
- *    the answer only if it names the key version asked for and SCP 03h.
- *    Seen on an SE050E2 (2026-12-19): 31 bytes, key information 0B 03 00.
+ *    the answer only if it names the key version asked for, SCP 03h, and
+ *    the i parameter seen on a part, SE050_SCP03_I_SEEN (00h); why, in
+ *    se050_scp03.h. Seen on an SE050E2 (2026-12-19): 31 bytes, key
+ *    information 0B 03 00.
  * C. Derivation: AES-CMAC under a key of the 32 bytes: 11 bytes 00, the
  *    derivation constant, a separation byte 00, L as two bytes (the
  *    length of the output in bits), the counter i = 01, then the context:
@@ -217,8 +219,10 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   if (len != 31 && len != 34) return SE050_ERR_FORMAT;
   memcpy(s->div_data, rsp, 10);
   memcpy(s->key_info, rsp + 10, 3);
-  /* B: the key information names the key set asked for and SCP03 */
+  /* B: the key information names the key set asked for, SCP03, and the
+   * i parameter seen on a part (se050_scp03.h; issue #12) */
   if (s->key_info[0] != keys->kvn || s->key_info[1] != 0x03) return SE050_ERR_FORMAT;
+  if (s->key_info[2] != SE050_SCP03_I_SEEN) return SE050_ERR_FORMAT;
   memcpy(context, host_challenge, 8);
   memcpy(context + 8, rsp + 13, 8); /* the card challenge */
 

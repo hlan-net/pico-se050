@@ -495,7 +495,7 @@ static size_t scp_apdu(struct fake_se050 *f, const uint8_t *c, size_t len, uint8
       for (k = 0; k < 10; k++) p[i++] = (uint8_t) k; /* key diversification data, made up */
       p[i++] = f->scp_info_kvn ? f->scp_info_kvn : f->scp_kvn;
       p[i++] = f->scp_info_id ? f->scp_info_id : 0x03;
-      p[i++] = 0x00;
+      p[i++] = f->scp_info_i_set ? f->scp_info_i : 0x00;
       memcpy(p + i, f->scp_ctx + 8, 8);
       i += 8;
       memcpy(p + i, crypt, 8);

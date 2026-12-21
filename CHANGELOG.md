@@ -17,6 +17,12 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
   The header says which call a command that must not run twice uses
   ([#11](https://github.com/hlan-net/pico-se050/issues/11)).
 
+- `se050_scp03_open` fails with `SE050_ERR_FORMAT`, before EXTERNAL
+  AUTHENTICATE, when the i parameter of the key information is not 00h
+  (`SE050_SCP03_I_SEEN`), the one value seen on a part. The byte stays in
+  `key_info` for a report; the "Ran on a part" issue form asks for it
+  ([#12](https://github.com/hlan-net/pico-se050/issues/12)).
+
 ### Added
 
 - `se050_exchange_once` (`src/se050_apdu_internal.h`, not for

@@ -115,10 +115,17 @@ struct se050_t1 {
   void (*idle)(void *ctx);
   void *idle_ctx;
   /* Called with every block written to and read from the chip, whole, if
-   * set: a block written once the chip has acknowledged it (an attempt
-   * the bus reports as failed is counted in stats, not traced), a block
-   * read as it was read, damaged or not. */
+   * set: a block written once the chip has acknowledged it, a block read
+   * as it was read, damaged or not. */
   void (*trace)(void *ctx, bool to_chip, const uint8_t *frame, size_t len);
+  /* Called, if set, with every attempt to write a block that the bus
+   * reports as failed, whole, and the bus's result (I2C_BUS_NACK or
+   * another error of i2c_bus.h); counted in stats as well. Such an attempt
+   * may have reached the chip whole (se050_t1.c, P): for a command that
+   * ends in SE050_T1_ERR_UNKNOWN with cause SE050_T1_ERR_BUS, this is
+   * where the command shows. With trace and trace_fail both set, every
+   * write attempt is in the record, in order. Gets trace_ctx. */
+  void (*trace_fail)(void *ctx, const uint8_t *frame, size_t len, int bus_result);
   void *trace_ctx;
   struct se050_t1_stats stats;
   /* Set by every se050_t1_transceive: true if it failed after the command

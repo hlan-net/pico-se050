@@ -10,7 +10,7 @@ been tried on a part. The rules below follow from that.
 Open an issue. Say which part and board you used (for example SE050E2 on
 an OM-SE050ARD-E), the microcontroller and I2C speed, the call that failed,
 the error it returned (`se050_strerror`), and, if you can, a trace of the
-blocks (`t.trace`). For a security problem, do not open a public issue:
+blocks (`t.trace`, and `t.trace_fail` for the writes that failed). For a security problem, do not open a public issue:
 use GitHub's private vulnerability reporting on this repository
 ("Security" tab, "Report a vulnerability").
 

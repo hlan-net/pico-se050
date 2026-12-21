@@ -1085,6 +1085,35 @@ static void count_out(void *ctx, bool to_chip, const uint8_t *frame, size_t len)
   if (to_chip && len >= 2) traced_out++, traced_last = frame[1];
 }
 
+/* trace_fail: the failed write attempts, in order */
+static unsigned failed_n;
+static int failed_result[8];
+static uint8_t failed_frame[SE050_T1_FRAME_MAX];
+static size_t failed_len;
+
+static void record_fail(void *ctx, const uint8_t *frame, size_t len, int bus_result) {
+  (void) ctx;
+  if (failed_n < 8) failed_result[failed_n] = bus_result;
+  failed_n++;
+  memcpy(failed_frame, frame, len);
+  failed_len = len;
+}
+
+/* A bus whose next fail_writes writes reach the model whole and are then
+ * reported as failed, as a timeout after the last byte would be. */
+static unsigned fail_writes;
+
+static int write_then_fail(void *ctx, uint8_t addr, const uint8_t *buf, size_t len) {
+  struct i2c_bus bus = fake_se050_bus(&fake);
+  int r = bus.write(ctx, addr, buf, len);
+
+  if (r == I2C_BUS_OK && fail_writes) {
+    fail_writes--;
+    return I2C_BUS_ERR;
+  }
+  return r;
+}
+
 /* The points of the review of #82. */
 static void test_review_82(void) {
   uint8_t atr[64];
@@ -1961,6 +1990,37 @@ static void test_scp03(void) {
     check("trace: a command written at the third attempt is traced once",
           random16() == SE050_T1_OK && traced_out == traced_before + 1 && t.stats.write_nacks == 2);
     t.trace = NULL;
+    start();
+    fake.write_nacks = 2;
+    failed_n = 0;
+    t.trace_fail = record_fail;
+    check("#10: ... and its two refused attempts go to trace_fail, each with the block and I2C_BUS_NACK",
+          random16() == SE050_T1_OK && failed_n == 2 && failed_result[0] == I2C_BUS_NACK &&
+              failed_result[1] == I2C_BUS_NACK && failed_len == 3 + 13 + 2 && failed_frame[1] == 0x00 &&
+              failed_frame[3] == 0x80 && failed_frame[6] == 0x49 && t.stats.write_nacks == 2);
+    t.trace_fail = NULL;
+
+    /* #10: a bus whose write takes the bytes and then reports a failure */
+    start();
+    {
+      struct i2c_bus bus = fake_se050_bus(&fake);
+
+      bus.write = write_then_fail;
+      se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+    }
+    fail_writes = 1;
+    failed_n = 0;
+    traced_out = 0;
+    t.trace = count_out;
+    t.trace_fail = record_fail;
+    check("#10: the command's write taken but reported failed: SE050_T1_ERR_UNKNOWN, cause SE050_T1_ERR_BUS",
+          once16() == SE050_T1_ERR_UNKNOWN && t.cause == SE050_T1_ERR_BUS);
+    check("... the trace holds the command block, marked as failed, and stats count it as before",
+          failed_n == 1 && failed_result[0] == I2C_BUS_ERR && failed_len == 3 + 13 + 2 && failed_frame[1] == 0x00 &&
+              failed_frame[6] == 0x49 && traced_out == 0 && t.stats.bus_errors == 1 && fake.writes == 1);
+    t.trace = NULL;
+    t.trace_fail = NULL;
+    fail_writes = 0;
   }
 
   check("SCP03: se050_strerror knows the three errors",

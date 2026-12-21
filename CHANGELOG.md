@@ -25,6 +25,12 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ### Added
 
+- `trace_fail` in `struct se050_t1`: called with every write attempt the
+  bus reports as failed, the block and the bus's result. Such an attempt
+  may have reached the chip, so a trace of a call that ends in
+  `SE050_T1_ERR_UNKNOWN` (cause `SE050_T1_ERR_BUS`) now holds the
+  command. `trace` is unchanged; `examples/pico_scp03` sets both
+  ([#10](https://github.com/hlan-net/pico-se050/issues/10)).
 - `se050_exchange_once` (`src/se050_apdu_internal.h`, not for
   applications): the at-most-once path, in the clear and through a
   Platform SCP03 channel, for the first command that changes the chip

@@ -293,6 +293,8 @@ static int write_last(struct se050_t1 *t, bool must) {
     }
     if (r != I2C_BUS_NACK) t->stats.bus_errors++;
     else t->stats.write_nacks++;
+    /* an attempt that may have reached the chip whole (P) is in the record too */
+    if (t->trace_fail) t->trace_fail(t->trace_ctx, t->last, t->last_len, r);
     /* P: a command that must not run twice is not written again after a
      * failed attempt, which may have reached the chip whole (a data byte
      * refused, a timeout or lost arbitration after the last byte) */

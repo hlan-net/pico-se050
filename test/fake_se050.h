@@ -124,6 +124,8 @@ struct fake_se050 {
   bool scp_seq;                     /* INITIALIZE UPDATE answers with a sequence counter too (34 bytes with the status word) */
   bool scp_bad_cryptogram;          /* ... with a card cryptogram that does not verify */
   uint8_t scp_info_kvn, scp_info_id; /* if not 0: the key version and SCP identifier its key information names */
+  bool scp_info_i_set;              /* if set: its key information names scp_info_i as the i parameter, not 00h */
+  uint8_t scp_info_i;
   uint16_t scp_auth_sw;             /* if not 0: EXTERNAL AUTHENTICATE is answered with this and fails */
   unsigned scp_bad_rmac;            /* the next n answers in the channel carry a wrong R-MAC */
   bool scp_bad_pad;                 /* answers in the channel have their data padded wrongly, under a good R-MAC */

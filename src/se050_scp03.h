@@ -45,6 +45,23 @@
  *    that the command did not run, and not which error the chip meant.
  *    For a command that changes the chip, read its state back through
  *    the channel (an answer with 9000) before relying on either outcome.
+ *  - The open fails with SE050_ERR_FORMAT, before EXTERNAL AUTHENTICATE,
+ *    if the key information in the answer to INITIALIZE UPDATE names
+ *    another key version, another SCP than 03h, or an i parameter other
+ *    than SE050_SCP03_I_SEEN (00h, the one value seen on a part). The i
+ *    parameter says, in GlobalPlatform's SCP03, how the card behaves
+ *    (whether its challenge is pseudo-random, whether it does R-MAC and
+ *    R-ENCRYPTION). This code assumes one behaviour, that of the part
+ *    seen: a random card challenge, and C-MAC, C-DECRYPTION, R-MAC and
+ *    R-ENCRYPTION on every command. The part reports 00h and still does
+ *    R-MAC and R-ENCRYPTION, which by GlobalPlatform's table as read here
+ *    (Amendment D) 00h does not announce; so the byte cannot be checked
+ *    against the specification, only against what was seen. A part that
+ *    reports another value stops at the first step, instead of failing
+ *    later at a MAC with an error that does not point at the cause. The
+ *    byte is in key_info[2] after such a failure too: please report it
+ *    (the "Ran on a part" issue form), so that the values of other parts
+ *    are known.
  *  - If the card cryptogram of INITIALIZE UPDATE does not verify (wrong
  *    keys, or not the chip), EXTERNAL AUTHENTICATE is not sent and the open
  *    fails with SE050_ERR_SCP03_AUTH.
@@ -83,6 +100,7 @@
 #include "se050_t1.h"
 
 #define SE050_SCP03_KVN_DEFAULT 0x0B /* the key version of the platform keys ([P&T] ex_sss_auth.h) */
+#define SE050_SCP03_I_SEEN      0x00 /* the i parameter of the key information, as an SE050E2 reported it */
 #define SE050_SCP03_OVERHEAD    24   /* the most an answer grows on the wire: padding (16) and R-MAC (8) */
 
 struct se050_scp03_keys {

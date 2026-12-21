@@ -58,7 +58,7 @@ body:
     attributes:
       label: Block trace
       description: |
-        If you can, the blocks to and from the chip (`t.trace`). Remove anything secret first:
+        If you can, the blocks to and from the chip (`t.trace`, and `t.trace_fail` for the writes the bus reported as failed). Remove anything secret first:
         keys, and data you do not want to be public.
       render: text
   - type: checkboxes

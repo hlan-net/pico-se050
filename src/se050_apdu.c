@@ -110,6 +110,7 @@
  * list offset, an object identifier) are written into a copy of them.
  */
 #include "se050_apdu.h"
+#include "se050_apdu_internal.h"
 
 #include <string.h>
 
@@ -205,8 +206,13 @@ const uint8_t *se050_last_answer(size_t *len) {
   return rsp;
 }
 
-/* Send cmd; the answer's data in rsp, *data_len bytes, and its status word. */
-static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw) {
+/* Send cmd; the answer's data in rsp, *data_len bytes, and its status word.
+ * once: the command must not run twice, and is put on the bus at most once
+ * (se050_t1_transceive_once), in the clear and in the channel alike; a
+ * failure whose outcome is unknown is SE050_T1_ERR_UNKNOWN, and in the
+ * channel closes it on this side, as every transport failure does. */
+static int send(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, bool once, size_t *data_len,
+                uint16_t *sw) {
   size_t len;
   int r;
 
@@ -220,7 +226,8 @@ static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size
 
     r = se050_scp03_wrap(t->scp03, cmd, cmd_len, wire, sizeof(wire), &wire_len);
     if (r != SE050_T1_OK) return r;
-    r = se050_t1_transceive(t, wire, wire_len, rsp, sizeof(rsp), &len);
+    r = once ? se050_t1_transceive_once(t, wire, wire_len, rsp, sizeof(rsp), &len)
+             : se050_t1_transceive(t, wire, wire_len, rsp, sizeof(rsp), &len);
     if (r != SE050_T1_OK) {
       se050_scp03_fail(t->scp03); /* the chip's counter and ours may now differ */
       return r;
@@ -231,7 +238,8 @@ static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size
   } else
 #endif
   {
-    r = se050_t1_transceive(t, cmd, cmd_len, rsp, SE050_RSP_MAX, &len);
+    r = once ? se050_t1_transceive_once(t, cmd, cmd_len, rsp, SE050_RSP_MAX, &len)
+             : se050_t1_transceive(t, cmd, cmd_len, rsp, SE050_RSP_MAX, &len);
     if (r != SE050_T1_OK) return r;
   }
   if (len < 2) {
@@ -242,6 +250,19 @@ static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size
   *data_len = len - 2;
   rsp_data_len = len - 2;
   return *sw == SE050_SW_OK ? SE050_T1_OK : SE050_ERR_SW;
+}
+
+/* A command that only reads: the transport may send it again as the
+ * protocol asks. */
+static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw) {
+  return send(t, cmd, cmd_len, false, data_len, sw);
+}
+
+/* A command that changes the chip (CONTRIBUTING.md, "Commands that change
+ * the chip"): at most once, in the clear or in the channel. None of the
+ * commands here uses it yet. */
+int se050_exchange_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw) {
+  return send(t, cmd, cmd_len, true, data_len, sw);
 }
 
 /* The TLV at buf[*pos] must have this tag; its value in *val and *val_len,

@@ -192,11 +192,12 @@
     run the command twice with no sign of it. It fails at once, outcome
     unknown, cause SE050_T1_ERR_BUS. A command the chip asks for again
     with an R-block that names it, in answer to the command itself, is
-    still sent again (L), in se050_t1_transceive_once too: that is the
-    protocol's retransmission, and the one way in which _once may still
-    send a command more than once (se050_t1.h says so).
-    se050_t1_transceive_at_most_once does not make that exception either:
-    the call fails, outcome unknown, cause SE050_T1_ERR_CRC.
+    sent again by se050_t1_transceive (L), as the protocol asks, but not
+    by se050_t1_transceive_once: that the chip never runs a command it
+    answers so is the protocol's promise, not yet seen on the part. The
+    call fails, outcome unknown, cause SE050_T1_ERR_CRC. (Until 0.2.0
+    _once made that one exception and only
+    se050_t1_transceive_at_most_once did not; issue #11.)
   - An S request whose answer does not come leaves the sequence numbers
  *    unknown (the chip may have reset its own and the answer been lost), so
  *    a failed RESYNCH or GET ATR marks the link for a RESYNCH before the
@@ -292,6 +293,8 @@ static int write_last(struct se050_t1 *t, bool must) {
     }
     if (r != I2C_BUS_NACK) t->stats.bus_errors++;
     else t->stats.write_nacks++;
+    /* an attempt that may have reached the chip whole (P) is in the record too */
+    if (t->trace_fail) t->trace_fail(t->trace_ctx, t->last, t->last_len, r);
     /* P: a command that must not run twice is not written again after a
      * failed attempt, which may have reached the chip whole (a data byte
      * refused, a timeout or lost arbitration after the last byte) */
@@ -585,9 +588,9 @@ static int transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, ui
       if (t->rx[2] != 0 || (pcb & 0x2C) != 0) return SE050_T1_ERR_PROTOCOL;
       if ((pcb & 0x03) == 0 || (pcb & 0x03) == 0x03) return SE050_T1_ERR_PROTOCOL;
       if (t->last_is_cmd && ((pcb & PCB_R_NR) ? 1 : 0) != t->ns) return SE050_T1_ERR_PROTOCOL;
-      /* se050_t1_transceive_at_most_once: not even the retransmission the
+      /* se050_t1_transceive_once: not even the retransmission the
        * protocol asks for; the outcome stays unknown (P) */
-      if (t->at_most_once && t->last_is_cmd) return SE050_T1_ERR_CRC;
+      if (t->once && t->last_is_cmd) return SE050_T1_ERR_CRC;
       if (++errors > SE050_T1_RETRIES) return give_up(t, SE050_T1_ERR_CRC);
       r = resend(t);
       if (r != SE050_T1_OK) return r;
@@ -644,10 +647,5 @@ int se050_t1_transceive_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_
 
 int se050_t1_transceive_at_most_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp,
                                      size_t cap, size_t *rsp_len) {
-  int r;
-
-  t->at_most_once = true;
-  r = se050_t1_transceive_once(t, cmd, cmd_len, rsp, cap, rsp_len);
-  t->at_most_once = false;
-  return r;
+  return se050_t1_transceive_once(t, cmd, cmd_len, rsp, cap, rsp_len);
 }

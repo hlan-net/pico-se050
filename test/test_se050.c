@@ -14,6 +14,7 @@
 
 #include "se050_aes.h"
 #include "se050_apdu.h"
+#include "se050_apdu_internal.h"
 #include "se050_scp03.h"
 #include "se050_t1.h"
 #include "fake_se050.h"
@@ -1084,6 +1085,35 @@ static void count_out(void *ctx, bool to_chip, const uint8_t *frame, size_t len)
   if (to_chip && len >= 2) traced_out++, traced_last = frame[1];
 }
 
+/* trace_fail: the failed write attempts, in order */
+static unsigned failed_n;
+static int failed_result[8];
+static uint8_t failed_frame[SE050_T1_FRAME_MAX];
+static size_t failed_len;
+
+static void record_fail(void *ctx, const uint8_t *frame, size_t len, int bus_result) {
+  (void) ctx;
+  if (failed_n < 8) failed_result[failed_n] = bus_result;
+  failed_n++;
+  memcpy(failed_frame, frame, len);
+  failed_len = len;
+}
+
+/* A bus whose next fail_writes writes reach the model whole and are then
+ * reported as failed, as a timeout after the last byte would be. */
+static unsigned fail_writes;
+
+static int write_then_fail(void *ctx, uint8_t addr, const uint8_t *buf, size_t len) {
+  struct i2c_bus bus = fake_se050_bus(&fake);
+  int r = bus.write(ctx, addr, buf, len);
+
+  if (r == I2C_BUS_OK && fail_writes) {
+    fail_writes--;
+    return I2C_BUS_ERR;
+  }
+  return r;
+}
+
 /* The points of the review of #82. */
 static void test_review_82(void) {
   uint8_t atr[64];
@@ -1792,6 +1822,22 @@ static void test_scp03(void) {
   check("SCP03: key information that names another key version: SE050_ERR_FORMAT",
         scp_open() == SE050_ERR_FORMAT && fake.scp_ext_auths == 0 && !scp.open);
   se050_scp03_close(&t, &scp);
+  start();
+  fake.scp_info_i_set = true;
+  fake.scp_info_i = 0x70;
+  check("#12: key information with an i parameter other than 00h: SE050_ERR_FORMAT, EXTERNAL AUTHENTICATE not sent",
+        scp_open() == SE050_ERR_FORMAT && fake.scp_ext_auths == 0 && fake.apdus == 2 && !scp.open);
+  check("... the byte is kept for the caller to report", scp.key_info[0] == 0x0B && scp.key_info[1] == 0x03 &&
+                                                            scp.key_info[2] == 0x70);
+  check("... and nothing goes out in the clear after it",
+        se050_get_random(&t, data, 16, &sw) == SE050_ERR_SCP03_CLOSED && fake.apdus == 2);
+  se050_scp03_close(&t, &scp);
+  start();
+  fake.scp_info_i_set = true;
+  fake.scp_info_i = SE050_SCP03_I_SEEN;
+  check("#12: the i parameter seen on a part, 00h: opens", scp_open() == SE050_T1_OK && scp.open &&
+                                                             scp.key_info[2] == 0x00);
+  se050_scp03_close(&t, &scp);
 
   start();
   fake.scp_bad_cryptogram = 1;
@@ -1886,8 +1932,62 @@ static void test_scp03(void) {
     start();
     fake.r_instead = 1;
     fake.r_instead_pcb = 0x81;
-    check("... where se050_t1_transceive_once sends it again, as the protocol asks",
-          se050_t1_transceive_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_OK && fake.i_blocks_in == 2);
+    check("#11: se050_t1_transceive_once, the same: sent once, SE050_T1_ERR_UNKNOWN, cause CRC",
+          se050_t1_transceive_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_UNKNOWN &&
+              t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == 1 && fake.apdus == 0 && !t.once);
+    start();
+    fake.r_instead = 1;
+    fake.r_instead_pcb = 0x81;
+    check("... where se050_t1_transceive sends it again, as the protocol asks",
+          se050_t1_transceive(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_OK && fake.i_blocks_in == 2);
+
+    /* #11: a command that must not run twice, through the channel */
+    start();
+    scp_open();
+    before = fake.i_blocks_in;
+    fake.r_instead = 1;
+    fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0)); /* names the wrapped command */
+    {
+      uint8_t cmd[13];
+
+      se050_cmd_get_random(16, cmd);
+      check("#11: exchange_once in the channel, the chip asks again: one wrapped block, SE050_T1_ERR_UNKNOWN",
+            se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw) == SE050_T1_ERR_UNKNOWN &&
+                t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == before + 1 && fake.scp_wrapped == 0);
+    }
+    {
+      bool was_open = scp.open;
+      int r;
+
+      before = fake.i_blocks_in;
+      r = se050_get_random(&t, data, 16, &sw);
+      check("... and the channel is closed on this side: nothing more is sent",
+            !was_open && t.scp03 == &scp && r == SE050_ERR_SCP03_CLOSED && fake.i_blocks_in == before);
+    }
+    se050_scp03_close(&t, &scp);
+    start();
+    scp_open();
+    {
+      uint8_t cmd[13];
+      size_t alen;
+      const uint8_t *a;
+
+      int r;
+
+      se050_cmd_get_random(16, cmd);
+      r = se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw);
+      a = se050_last_answer(&alen);
+      check("exchange_once in the channel, no fault: the answer, through the channel",
+            r == SE050_T1_OK && sw == SE050_SW_OK && fake.scp_wrapped == 1 && scp.open && alen == len &&
+                len >= 2 + 16 && a[0] == 0x41);
+      se050_scp03_close(&t, &scp);
+      start();
+      fake.r_instead = 1;
+      fake.r_instead_pcb = 0x81;
+      check("exchange_once in the clear, the chip asks again: sent once, SE050_T1_ERR_UNKNOWN",
+            se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw) == SE050_T1_ERR_UNKNOWN &&
+                t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == 1 && fake.apdus == 0);
+    }
 
     /* the trace shows only blocks the chip acknowledged */
     start();
@@ -1898,6 +1998,37 @@ static void test_scp03(void) {
     check("trace: a command written at the third attempt is traced once",
           random16() == SE050_T1_OK && traced_out == traced_before + 1 && t.stats.write_nacks == 2);
     t.trace = NULL;
+    start();
+    fake.write_nacks = 2;
+    failed_n = 0;
+    t.trace_fail = record_fail;
+    check("#10: ... and its two refused attempts go to trace_fail, each with the block and I2C_BUS_NACK",
+          random16() == SE050_T1_OK && failed_n == 2 && failed_result[0] == I2C_BUS_NACK &&
+              failed_result[1] == I2C_BUS_NACK && failed_len == 3 + 13 + 2 && failed_frame[1] == 0x00 &&
+              failed_frame[3] == 0x80 && failed_frame[6] == 0x49 && t.stats.write_nacks == 2);
+    t.trace_fail = NULL;
+
+    /* #10: a bus whose write takes the bytes and then reports a failure */
+    start();
+    {
+      struct i2c_bus bus = fake_se050_bus(&fake);
+
+      bus.write = write_then_fail;
+      se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+    }
+    fail_writes = 1;
+    failed_n = 0;
+    traced_out = 0;
+    t.trace = count_out;
+    t.trace_fail = record_fail;
+    check("#10: the command's write taken but reported failed: SE050_T1_ERR_UNKNOWN, cause SE050_T1_ERR_BUS",
+          once16() == SE050_T1_ERR_UNKNOWN && t.cause == SE050_T1_ERR_BUS);
+    check("... the trace holds the command block, marked as failed, and stats count it as before",
+          failed_n == 1 && failed_result[0] == I2C_BUS_ERR && failed_len == 3 + 13 + 2 && failed_frame[1] == 0x00 &&
+              failed_frame[6] == 0x49 && traced_out == 0 && t.stats.bus_errors == 1 && fake.writes == 1);
+    t.trace = NULL;
+    t.trace_fail = NULL;
+    fail_writes = 0;
   }
 
   check("SCP03: se050_strerror knows the three errors",

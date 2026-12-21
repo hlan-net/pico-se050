@@ -37,8 +37,10 @@
  *    status word: 31 or 34 bytes in all, nothing else is taken ([SCP] 536 to
  *    549). The key information is key version, SCP identifier, i
  *    parameter (GlobalPlatform; [P&T] does not check it). This code takes
- *    the answer only if it names the key version asked for and SCP 03h.
- *    Seen on an SE050E2 (2026-12-19): 31 bytes, key information 0B 03 00.
+ *    the answer only if it names the key version asked for, SCP 03h, and
+ *    the i parameter seen on a part, SE050_SCP03_I_SEEN (00h); why, in
+ *    se050_scp03.h. Seen on an SE050E2 (2026-12-19): 31 bytes, key
+ *    information 0B 03 00.
  * C. Derivation: AES-CMAC under a key of the 32 bytes: 11 bytes 00, the
  *    derivation constant, a separation byte 00, L as two bytes (the
  *    length of the output in bits), the counter i = 01, then the context:
@@ -102,12 +104,14 @@
  * I. How each is sent (CONTRIBUTING.md, "Commands that change the chip"):
  *    SELECT and INITIALIZE UPDATE with se050_t1_transceive, since sending
  *    them twice only starts the opening again; EXTERNAL AUTHENTICATE with
- *    se050_t1_transceive_at_most_once, so that it is not sent a second
- *    time even when the chip asks for it again, and if its fate is unknown the channel is
- *    taken as not open (the next opening selects the applet afresh). The
- *    commands in the channel only read, and go with se050_t1_transceive as
- *    in the clear; a second copy of one would fail its MAC on the chip,
- *    since the chaining value has moved on.
+ *    se050_t1_transceive_once, so that it is not sent a second time even
+ *    when the chip asks for it again, and if its fate is unknown the
+ *    channel is taken as not open (the next opening selects the applet
+ *    afresh). The commands in the channel that only read go with
+ *    se050_t1_transceive as in the clear; a second copy of one would fail
+ *    its MAC on the chip, since the chaining value has moved on. A command
+ *    that changes the chip goes with se050_t1_transceive_once in the
+ *    channel too (se050_apdu.c, exchange_once).
  *
  * None of this has run on a part yet; the model in test/fake_se050.c is
  * written from the same sources.
@@ -177,6 +181,12 @@ void se050_scp03_close(struct se050_t1 *t, struct se050_scp03 *s) {
   if (s) se050_wipe(s, sizeof(*s));
 }
 
+/* B: the key information names the key set asked for, SCP03, and the i
+ * parameter seen on a part (se050_scp03.h; issue #12). */
+static bool key_info_ok(const uint8_t ki[3], uint8_t kvn) {
+  return ki[0] == kvn && ki[1] == 0x03 && ki[2] == SE050_SCP03_I_SEEN;
+}
+
 int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se050_scp03_keys *keys,
                      const uint8_t host_challenge[8], uint16_t *sw) {
   uint8_t cmd[21], rsp[64], context[16], crypt[16], mac[16];
@@ -215,8 +225,7 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   if (len != 31 && len != 34) return SE050_ERR_FORMAT;
   memcpy(s->div_data, rsp, 10);
   memcpy(s->key_info, rsp + 10, 3);
-  /* B: the key information names the key set asked for and SCP03 */
-  if (s->key_info[0] != keys->kvn || s->key_info[1] != 0x03) return SE050_ERR_FORMAT;
+  if (!key_info_ok(s->key_info, keys->kvn)) return SE050_ERR_FORMAT;
   memcpy(context, host_challenge, 8);
   memcpy(context + 8, rsp + 13, 8); /* the card challenge */
 
@@ -249,7 +258,7 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   se050_wipe(mac, sizeof(mac));
   se050_wipe(crypt, sizeof(crypt));
   se050_wipe(context, sizeof(context));
-  r = se050_t1_transceive_at_most_once(t, cmd, 21, rsp, sizeof(rsp), &len);
+  r = se050_t1_transceive_once(t, cmd, 21, rsp, sizeof(rsp), &len);
   if (r == SE050_T1_OK && len < 2) r = SE050_ERR_FORMAT;
   if (r == SE050_T1_OK) {
     *sw = (uint16_t) (rsp[len - 2] << 8 | rsp[len - 1]);

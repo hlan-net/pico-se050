@@ -63,6 +63,12 @@ static void trace(void *ctx, bool to_chip, const uint8_t *frame, size_t len) {
   show(to_chip ? "  >" : "  <", frame, len);
 }
 
+static void trace_fail(void *ctx, const uint8_t *frame, size_t len, int bus_result) {
+  (void) ctx;
+  printf("  > (write failed, %d)", bus_result);
+  show("", frame, len);
+}
+
 static void halt(const char *why) {
   printf("%s; stopped until the next power cycle\n", why);
   for (;;) sleep_ms(1000);
@@ -94,8 +100,10 @@ int main(void) {
   uint64_t rnd = get_rand_64();
   for (int i = 0; i < 8; i++) hc[i] = (uint8_t) (rnd >> (8 * i));
   t.trace = trace; /* the blocks of the opening, for the record */
+  t.trace_fail = trace_fail; /* ... and the write attempts the bus reports as failed */
   r = se050_scp03_open(&t, &scp, &keys, hc, &sw);
   t.trace = NULL;
+  t.trace_fail = NULL;
   printf("SCP03 open: %d (%s), SW %04x\n", r, se050_strerror(r), sw);
   if (scp.version_len) show("applet version (in the clear)", scp.version, scp.version_len);
   show("key information", scp.key_info, sizeof(scp.key_info));

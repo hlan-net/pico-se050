@@ -60,7 +60,10 @@ other way joins the library only when:
 
 1. it has run on a real part, and `docs/se050.md` records what the chip
    answered;
-2. it is sent with `se050_t1_transceive_once`, and the caller handles
+2. it is sent at most once, with `se050_exchange_once`
+   (`src/se050_apdu_internal.h`), which goes through the Platform SCP03
+   channel when one is attached and uses `se050_t1_transceive_once` in
+   either case, and the caller handles
    `SE050_T1_ERR_UNKNOWN` by reading the chip's state before anything else;
 3. the model (`test/fake_se050.c`) knows it, and the list of blocks that
    may reach a real part (`test/fake_se050.h`) is extended byte by byte,

@@ -102,12 +102,14 @@
  * I. How each is sent (CONTRIBUTING.md, "Commands that change the chip"):
  *    SELECT and INITIALIZE UPDATE with se050_t1_transceive, since sending
  *    them twice only starts the opening again; EXTERNAL AUTHENTICATE with
- *    se050_t1_transceive_at_most_once, so that it is not sent a second
- *    time even when the chip asks for it again, and if its fate is unknown the channel is
- *    taken as not open (the next opening selects the applet afresh). The
- *    commands in the channel only read, and go with se050_t1_transceive as
- *    in the clear; a second copy of one would fail its MAC on the chip,
- *    since the chaining value has moved on.
+ *    se050_t1_transceive_once, so that it is not sent a second time even
+ *    when the chip asks for it again, and if its fate is unknown the
+ *    channel is taken as not open (the next opening selects the applet
+ *    afresh). The commands in the channel that only read go with
+ *    se050_t1_transceive as in the clear; a second copy of one would fail
+ *    its MAC on the chip, since the chaining value has moved on. A command
+ *    that changes the chip goes with se050_t1_transceive_once in the
+ *    channel too (se050_apdu.c, exchange_once).
  *
  * None of this has run on a part yet; the model in test/fake_se050.c is
  * written from the same sources.
@@ -249,7 +251,7 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   se050_wipe(mac, sizeof(mac));
   se050_wipe(crypt, sizeof(crypt));
   se050_wipe(context, sizeof(context));
-  r = se050_t1_transceive_at_most_once(t, cmd, 21, rsp, sizeof(rsp), &len);
+  r = se050_t1_transceive_once(t, cmd, 21, rsp, sizeof(rsp), &len);
   if (r == SE050_T1_OK && len < 2) r = SE050_ERR_FORMAT;
   if (r == SE050_T1_OK) {
     *sw = (uint16_t) (rsp[len - 2] << 8 | rsp[len - 1]);

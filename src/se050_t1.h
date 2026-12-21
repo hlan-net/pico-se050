@@ -17,7 +17,8 @@
  *  - R-blocks to ask the chip to send a damaged block again, and sending
  *    our last block again when the chip asks with an R-block that carries
  *    an error code. If that last block is the command, the R-block must
- *    also name it, so that a command is never sent twice on a guess; any
+ *    also name it, so that a command is never sent twice on a guess, and
+ *    se050_t1_transceive_once never sends the command again at all; any
  *    other R-block ends the call;
  *  - the S-blocks RESYNCH, GET ATR, interface soft reset (requests), and
  *    the answer to every waiting time extension the chip asks for, after
@@ -145,8 +146,7 @@ struct se050_t1 {
   uint8_t last[SE050_T1_FRAME_MAX]; /* the last block sent, to send again */
   size_t last_len;
   bool last_is_cmd;                 /* that block is a command (an I-block), not an R-block or an answer to WTX */
-  bool once;                        /* in se050_t1_transceive_once: the command's write is not tried again */
-  bool at_most_once;                /* in se050_t1_transceive_at_most_once: nor sent again when the chip asks */
+  bool once;                        /* in se050_t1_transceive_once: the command is put on the bus once only */
 };
 
 /* Take the bus. Sends nothing. SE050_T1_ERR_ARG if the bus lacks read,
@@ -170,39 +170,40 @@ int se050_t1_get_atr(struct se050_t1 *t, uint8_t *atr, size_t cap, size_t *atr_l
 int se050_t1_soft_reset(struct se050_t1 *t, uint8_t *atr, size_t cap, size_t *atr_len);
 
 /* Send one command (an APDU) of 1 to SE050_T1_INF_MAX bytes and receive the
- * answer, all its chained blocks, into rsp (at most cap bytes). If the last
+ * answer, all its chained blocks, into rsp (at most cap bytes). For a
+ * command that only reads: the command may be put on the bus more than
+ * once, as the protocol's retries ask. A command that must not run twice
+ * goes with se050_t1_transceive_once. If the last
  * call ended midway, it first resynchronises; if that takes the whole
  * deadline, the command is not sent and the call returns
  * SE050_T1_ERR_TIMEOUT. */
 int se050_t1_transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
                         size_t *rsp_len);
 
-/* The same, for a command that must not run twice (one that writes,
- * generates, signs or deletes): any failure with outcome_unknown set is
- * returned as SE050_T1_ERR_UNKNOWN, the error itself in t->cause. The
- * command's write is attempted once only: an attempt the bus reports as
- * failed may still have reached the chip, so it is not written again and
- * the call fails with SE050_T1_ERR_UNKNOWN (cause SE050_T1_ERR_BUS); the
- * blocks before and after it (RESYNCH, R-blocks) are retried as usual.
- * This is not an absolute guarantee against a second run: one exception
- * stays, the retransmission the protocol asks for. If the chip answers the
- * command itself with an R-block that carries an error code and names
- * that very command (N(R) equal to its N(S)), the chip says it did not
- * take it, and the command is sent again (se050_t1.c, L), up to
- * SE050_T1_RETRIES times. That the chip never runs a command it answers
- * so is the protocol's promise, not yet seen on the part. The
- * caller must then find out from the chip's state whether the command ran
- * (for a new object: CheckObjectExists), and must not simply send it
- * again. Other failures and success are returned as se050_t1_transceive
- * returns them. */
+/* For a command that writes, generates, signs or deletes: the command
+ * block is put on the bus at most once. Use this, and not
+ * se050_t1_transceive, for any command that must not run twice.
+ *
+ * Any failure with outcome_unknown set is returned as SE050_T1_ERR_UNKNOWN,
+ * the error itself in t->cause; the caller must then find out from the
+ * chip's state whether the command ran (for a new object:
+ * CheckObjectExists), and must not simply send it again. The command
+ * block is written once: an attempt the bus reports as failed may still
+ * have reached the chip, so it is not written again (cause
+ * SE050_T1_ERR_BUS); and when the chip answers the command with an R-block
+ * that asks for it again and names it, it is not sent again either (cause
+ * SE050_T1_ERR_CRC), although the protocol asks for that retransmission:
+ * that the chip never runs a command it answers so has not been seen on
+ * the part (se050_t1.c, P). The blocks before and after the command
+ * (RESYNCH, R-blocks, answers to WTX) are retried as usual. Other failures
+ * and success are returned as se050_t1_transceive returns them.
+ *
+ * Before 0.3.0 this call still sent the command again in that second case;
+ * se050_t1_transceive_at_most_once did not. They are now the same. */
 int se050_t1_transceive_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
                              size_t *rsp_len);
 
-/* As se050_t1_transceive_once, without its one exception: a command the
- * chip asks for again with an R-block that names it is not sent again; the
- * call fails with SE050_T1_ERR_UNKNOWN (cause SE050_T1_ERR_CRC). For a
- * command that must reach the chip once or not at all, such as EXTERNAL
- * AUTHENTICATE (se050_scp03.c). */
+/* The same as se050_t1_transceive_once; kept for callers of 0.2.0. */
 int se050_t1_transceive_at_most_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp,
                                      size_t cap, size_t *rsp_len);
 

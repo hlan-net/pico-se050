@@ -14,6 +14,7 @@
 
 #include "se050_aes.h"
 #include "se050_apdu.h"
+#include "se050_apdu_internal.h"
 #include "se050_scp03.h"
 #include "se050_t1.h"
 #include "fake_se050.h"
@@ -1886,8 +1887,54 @@ static void test_scp03(void) {
     start();
     fake.r_instead = 1;
     fake.r_instead_pcb = 0x81;
-    check("... where se050_t1_transceive_once sends it again, as the protocol asks",
-          se050_t1_transceive_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_OK && fake.i_blocks_in == 2);
+    check("#11: se050_t1_transceive_once, the same: sent once, SE050_T1_ERR_UNKNOWN, cause CRC",
+          se050_t1_transceive_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_UNKNOWN &&
+              t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == 1 && fake.apdus == 0 && !t.once);
+    start();
+    fake.r_instead = 1;
+    fake.r_instead_pcb = 0x81;
+    check("... where se050_t1_transceive sends it again, as the protocol asks",
+          se050_t1_transceive(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_OK && fake.i_blocks_in == 2);
+
+    /* #11: a command that must not run twice, through the channel */
+    start();
+    scp_open();
+    before = fake.i_blocks_in;
+    fake.r_instead = 1;
+    fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0)); /* names the wrapped command */
+    {
+      uint8_t cmd[13];
+
+      se050_cmd_get_random(16, cmd);
+      check("#11: exchange_once in the channel, the chip asks again: one wrapped block, SE050_T1_ERR_UNKNOWN",
+            se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw) == SE050_T1_ERR_UNKNOWN &&
+                t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == before + 1 && fake.scp_wrapped == 0);
+    }
+    check("... and the channel is closed on this side: nothing more is sent",
+          !scp.open && t.scp03 == &scp && (before = fake.i_blocks_in, se050_get_random(&t, data, 16, &sw)) ==
+                                              SE050_ERR_SCP03_CLOSED &&
+              fake.i_blocks_in == before);
+    se050_scp03_close(&t, &scp);
+    start();
+    scp_open();
+    {
+      uint8_t cmd[13];
+      size_t alen;
+      const uint8_t *a;
+
+      se050_cmd_get_random(16, cmd);
+      check("exchange_once in the channel, no fault: the answer, through the channel",
+            se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw) == SE050_T1_OK && sw == SE050_SW_OK &&
+                fake.scp_wrapped == 1 && scp.open && (a = se050_last_answer(&alen)) != NULL && alen == len &&
+                len >= 2 + 16 && a[0] == 0x41);
+      se050_scp03_close(&t, &scp);
+      start();
+      fake.r_instead = 1;
+      fake.r_instead_pcb = 0x81;
+      check("exchange_once in the clear, the chip asks again: sent once, SE050_T1_ERR_UNKNOWN",
+            se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw) == SE050_T1_ERR_UNKNOWN &&
+                t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == 1 && fake.apdus == 0);
+    }
 
     /* the trace shows only blocks the chip acknowledged */
     start();

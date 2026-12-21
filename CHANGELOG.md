@@ -7,6 +7,23 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+### Changed
+
+- `se050_t1_transceive_once` puts the command on the bus at most once:
+  when the chip asks for the command again with an R-block that names it,
+  the call now fails with `SE050_T1_ERR_UNKNOWN` (cause
+  `SE050_T1_ERR_CRC`) instead of sending it again. It is now the same as
+  `se050_t1_transceive_at_most_once`, which stays for callers of 0.2.0.
+  The header says which call a command that must not run twice uses
+  ([#11](https://github.com/hlan-net/pico-se050/issues/11)).
+
+### Added
+
+- `se050_exchange_once` (`src/se050_apdu_internal.h`, not for
+  applications): the at-most-once path, in the clear and through a
+  Platform SCP03 channel, for the first command that changes the chip
+  ([#11](https://github.com/hlan-net/pico-se050/issues/11)).
+
 ## [0.2.0] - 2026-12-20
 
 Platform SCP03.

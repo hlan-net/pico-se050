@@ -1955,10 +1955,15 @@ static void test_scp03(void) {
             se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw) == SE050_T1_ERR_UNKNOWN &&
                 t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == before + 1 && fake.scp_wrapped == 0);
     }
-    check("... and the channel is closed on this side: nothing more is sent",
-          !scp.open && t.scp03 == &scp && (before = fake.i_blocks_in, se050_get_random(&t, data, 16, &sw)) ==
-                                              SE050_ERR_SCP03_CLOSED &&
-              fake.i_blocks_in == before);
+    {
+      bool was_open = scp.open;
+      int r;
+
+      before = fake.i_blocks_in;
+      r = se050_get_random(&t, data, 16, &sw);
+      check("... and the channel is closed on this side: nothing more is sent",
+            !was_open && t.scp03 == &scp && r == SE050_ERR_SCP03_CLOSED && fake.i_blocks_in == before);
+    }
     se050_scp03_close(&t, &scp);
     start();
     scp_open();
@@ -1967,10 +1972,13 @@ static void test_scp03(void) {
       size_t alen;
       const uint8_t *a;
 
+      int r;
+
       se050_cmd_get_random(16, cmd);
+      r = se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw);
+      a = se050_last_answer(&alen);
       check("exchange_once in the channel, no fault: the answer, through the channel",
-            se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw) == SE050_T1_OK && sw == SE050_SW_OK &&
-                fake.scp_wrapped == 1 && scp.open && (a = se050_last_answer(&alen)) != NULL && alen == len &&
+            r == SE050_T1_OK && sw == SE050_SW_OK && fake.scp_wrapped == 1 && scp.open && alen == len &&
                 len >= 2 + 16 && a[0] == 0x41);
       se050_scp03_close(&t, &scp);
       start();

@@ -181,6 +181,12 @@ void se050_scp03_close(struct se050_t1 *t, struct se050_scp03 *s) {
   if (s) se050_wipe(s, sizeof(*s));
 }
 
+/* B: the key information names the key set asked for, SCP03, and the i
+ * parameter seen on a part (se050_scp03.h; issue #12). */
+static bool key_info_ok(const uint8_t ki[3], uint8_t kvn) {
+  return ki[0] == kvn && ki[1] == 0x03 && ki[2] == SE050_SCP03_I_SEEN;
+}
+
 int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se050_scp03_keys *keys,
                      const uint8_t host_challenge[8], uint16_t *sw) {
   uint8_t cmd[21], rsp[64], context[16], crypt[16], mac[16];
@@ -219,10 +225,7 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   if (len != 31 && len != 34) return SE050_ERR_FORMAT;
   memcpy(s->div_data, rsp, 10);
   memcpy(s->key_info, rsp + 10, 3);
-  /* B: the key information names the key set asked for, SCP03, and the
-   * i parameter seen on a part (se050_scp03.h; issue #12) */
-  if (s->key_info[0] != keys->kvn || s->key_info[1] != 0x03) return SE050_ERR_FORMAT;
-  if (s->key_info[2] != SE050_SCP03_I_SEEN) return SE050_ERR_FORMAT;
+  if (!key_info_ok(s->key_info, keys->kvn)) return SE050_ERR_FORMAT;
   memcpy(context, host_challenge, 8);
   memcpy(context + 8, rsp + 13, 8); /* the card challenge */
 

@@ -1,0 +1,67 @@
+# What has run on a part
+
+Every function of pico-se050 that reaches the chip, and whether a real
+chip has answered it. `CONTRIBUTING.md`, "Verified and unverified",
+says what the two levels mean and how a function moves from one to the
+other.
+
+- **Verified**: run on a real part, and `docs/se050.md` records what the
+  chip answered.
+- **Unverified**: written from the sources and tested against the model
+  (`test/fake_se050.c`) only. The model is written from the same sources
+  as the code, so this shows that the code does what it intends, not
+  that the chip agrees. Unverified functions are declared in
+  `src/se050_unverified.h` and are left out of the build unless
+  `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`).
+
+A row is verified for the parts it names, not for every SE050. A report
+from another part, another applet version or another microcontroller is
+as welcome as a first one: use the "Ran on a part" issue form.
+
+## Commands
+
+| Function | Changes the chip | Level | Part, applet | Since | Seen |
+|---|---|---|---|---|---|
+| `se050_select` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, `docs/se050.md`, "The commands" |
+| `se050_get_version` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
+| `se050_get_random` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
+| `se050_read_ec_curve_list` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
+| `se050_get_free_memory` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
+| `se050_read_id_list` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same; MoreIndicator 02 (more follows) not seen |
+| `se050_check_object_exists` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
+| `se050_read_attributes` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same; only attributes without policy bytes seen |
+
+## Platform SCP03
+
+| Function | Changes the chip | Level | Part, applet | Since | Seen |
+|---|---|---|---|---|---|
+| `se050_scp03_open` | opens a session | verified | SE050E2, 7.2.0 | 0.2.0 | 2026-12-19, `docs/se050.md`, "Platform SCP03": default keys, key information `0B 03 00` |
+| GetVersion, GetFreeMemory, ReadIDList and GetRandom through the channel | no | verified | SE050E2, 7.2.0 | 0.2.0 | 2026-12-19, same |
+| The other commands through the channel | no | unverified | | 0.2.0 | |
+| A command whose MAC does not verify | not known | not tried | | | `docs/se050.md`, "Open questions": the chip may count it |
+
+## Transport
+
+| Function | Level | Part | Since | Seen |
+|---|---|---|---|---|
+| `se050_t1_transceive`, one block each way | verified | SE050E2 | 0.1.0 | 2026-12-13, `docs/se050.md`, "The blocks" |
+| `se050_t1_resync` | verified | SE050E2 | 0.1.0 | 2026-12-13 |
+| `se050_t1_get_atr` | verified | SE050E2 | 0.1.0 | 2026-12-13, "The ATR" |
+| `se050_t1_soft_reset` | unverified | | 0.1.0 | |
+| Chained answers (M bit) | unverified | | 0.1.0 | |
+| R-blocks and retransmission | unverified | | 0.1.0 | no block was damaged on the part |
+| Waiting time extensions | unverified | | 0.1.0 | the part asked for none |
+| A write refused while the chip is busy | unverified | | 0.1.0 | |
+
+These transport paths are in the default build although no part has
+taken them: the chip decides when they happen, and the library cannot
+leave them out.
+
+## Working through the list
+
+To verify a row: build the function into an image for your part, run it,
+and open a "Ran on a part" issue with the output. A pull request then
+records what the chip answered in `docs/se050.md`, changes the row here
+to verified with the part, applet version and date, and, once every
+function of a group is verified, moves its declarations from
+`src/se050_unverified.h` to the group's own header.

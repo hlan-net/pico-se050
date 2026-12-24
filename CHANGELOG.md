@@ -7,6 +7,17 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+### Changed
+
+- Two levels for what reaches the chip, verified (run on a part) and
+  unverified (tested against the model only). A new command may now join
+  the library unverified: declared in `src/se050_unverified.h` and
+  compiled only with `SE050_UNVERIFIED` (CMake `PICO_SE050_UNVERIFIED`,
+  default OFF). `docs/status.md` lists the level of every function;
+  `CONTRIBUTING.md` has the rules. No command is unverified yet, and
+  the default build is unchanged. DeleteObject is no longer ruled out
+  for an object the caller names; DeleteAll still is.
+
 ## [0.3.0] - 2026-12-24
 
 A command is never sent twice by `_once`, and the channel opens only on

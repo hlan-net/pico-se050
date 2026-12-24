@@ -422,7 +422,10 @@ static void begin(struct se050_t1 *t) {
   /* idle_count runs on from the last call: a driver that makes several
    * calls in a row still has idle() at least every SE050_T1_IDLE_MS */
   t->reset_made = false;
-  if (t->bus.now_ms) t->clock = t->began = t->bus.now_ms(t->bus.ctx);
+  if (t->bus.now_ms) {
+    t->began = t->bus.now_ms(t->bus.ctx);
+    t->clock = t->began;
+  }
 }
 
 /* Every call that began ends here: nothing of the exchange stays in the
@@ -431,7 +434,8 @@ static void begin(struct se050_t1 *t) {
 static int end(struct se050_t1 *t, int r) {
   memset(t->rx, 0, sizeof(t->rx));
   memset(t->last, 0, sizeof(t->last));
-  t->rx_len = t->last_len = 0;
+  t->rx_len = 0;
+  t->last_len = 0;
   t->last_is_cmd = false;
   if (t->bus.now_ms) t->stats.took_ms = t->bus.now_ms(t->bus.ctx) - t->began;
   return r;

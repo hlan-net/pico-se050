@@ -23,6 +23,8 @@ use GitHub's private vulnerability reporting on this repository
   for a while too (see the top of `fuzz/fuzz_chip.c`).
 - If you touched `port/pico`, check that the example still builds for
   `pico` and `pico2` (CI does this with Pico SDK 2.3.1).
+- If you touched `port/linux` or `examples/linux_info`, run
+  `make test-linux` (on Linux).
 - Keep the pull request to one change, and say in it what was tested on
   the development machine and what on a part.
 

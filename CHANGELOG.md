@@ -7,6 +7,22 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+### Added
+
+- `port/linux`: the bus over Linux's i2c-dev (`/dev/i2c-N`), for a
+  Raspberry Pi or any other board Linux runs on; CMake target
+  `pico_se050_i2c_linux`. Nothing in `src/` changed for it.
+- `examples/linux_info`: `se050_info`, which runs the eight read-only
+  commands once on a Linux I2C bus and prints the answers (`-t`: every
+  block). `make linux` builds it.
+- `make test-linux`: the port and `se050_info` against the model, with
+  their ioctl calls redirected to it (`test/fake_i2cdev.h`).
+
+### Known limitations
+
+- `port/linux` and `se050_info` are tested against the model only; they
+  have not been run on a part.
+
 ### Changed
 
 - `se050_t1_transceive_once` puts the command on the bus at most once:

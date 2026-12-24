@@ -78,6 +78,7 @@ int main(void) {
   struct i2c_bus bus;
   struct se050_t1 t;
   struct se050_scp03 scp;
+  static uint8_t answer[SE050_BUFFER_SIZE]; /* the library's answer buffer: ours, zeroed after every command */
   uint8_t buf[32], hc[8];
   size_t len;
   uint16_t sw;
@@ -96,6 +97,7 @@ int main(void) {
 #endif
   i2c_bus_pico_init(&bus, &cfg);
   se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+  se050_set_buffer(&t, answer, sizeof(answer));
 
   uint64_t rnd = get_rand_64();
   for (int i = 0; i < 8; i++) hc[i] = (uint8_t) (rnd >> (8 * i));

@@ -7,7 +7,7 @@
  *
  * Like se050_t1_transceive_once, it sends whatever it is given; unlike it,
  * it sends through the Platform SCP03 channel when one is attached
- * (se050_scp03.h).
+ * (se050_scp03.h), where se050_t1_transceive_once refuses.
  */
 #ifndef SE050_APDU_INTERNAL_H
 #define SE050_APDU_INTERNAL_H
@@ -19,9 +19,12 @@
 
 /* Send cmd, written as in the clear, at most once: through the channel if
  * one is attached (wrapped, and the wrapped block put on the bus at most
- * once), otherwise in the clear, both with se050_t1_transceive_once. The
- * answer's data, without its status word, is then se050_last_answer
- * (*data_len bytes), the status word in *sw.
+ * once), otherwise in the clear, both as se050_t1_transceive_once sends.
+ * The answer's data, without its status word, is then se050_last_answer
+ * (*data_len bytes), the status word in *sw. Unlike the commands of
+ * se050_apdu.h, it leaves the answer in the buffer after success and
+ * SE050_ERR_SW too: the caller takes what it needs and then calls
+ * se050_forget_answer.
  *
  * Returns as the commands of se050_apdu.h do, and SE050_T1_ERR_UNKNOWN when
  * the command may or may not have run (t->cause holds why). In a channel,

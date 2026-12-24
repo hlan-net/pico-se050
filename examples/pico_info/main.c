@@ -22,6 +22,7 @@ static void show(const char *what, const uint8_t *b, size_t n) {
 int main(void) {
   struct i2c_bus bus;
   struct se050_t1 t;
+  static uint8_t answer[SE050_BUFFER_SIZE]; /* the library's answer buffer: ours, zeroed after every command */
   uint8_t buf[32];
   size_t len;
   uint16_t sw;
@@ -33,6 +34,7 @@ int main(void) {
   sleep_ms(2000); /* time to open the serial port */
   i2c_bus_pico_init(&bus, &cfg);
   se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+  se050_set_buffer(&t, answer, sizeof(answer));
 
   for (;;) {
     r = se050_select(&t, buf, sizeof(buf), &len, &sw);

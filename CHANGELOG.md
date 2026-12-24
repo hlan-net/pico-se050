@@ -7,6 +7,72 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+The interface is tidied for the key commands to come; an application of
+0.3.0 needs the three changes marked **Breaking**.
+
+### Changed
+
+- **Breaking.** The answer buffer is the caller's. Call
+  `se050_set_buffer(&t, buf, sizeof(buf))` after `se050_t1_init` and
+  before the first command or `se050_scp03_open`; `SE050_BUFFER_SIZE`
+  bytes take every answer, and a smaller buffer is allowed. A command
+  without a buffer is `SE050_T1_ERR_ARG` and sends nothing. The static
+  buffer inside `se050_apdu.c` is gone, and with it the library's last
+  state outside `struct se050_t1`.
+- **Breaking.** `se050_last_answer` takes the transport:
+  `se050_last_answer(&t, &len)`. It has an answer only after
+  `SE050_ERR_FORMAT`, until the next command or `se050_forget_answer`.
+- **Breaking.** `se050_t1_transceive` and `se050_t1_transceive_once` are
+  refused with `SE050_T1_ERR_ARG`, nothing sent, while a Platform SCP03
+  channel is attached (from `se050_scp03_open` until `se050_scp03_close`):
+  they would send in the clear around the channel.
+- Every command zeroes the answer buffer before it returns, and every
+  call of the transport its block buffers (`rx`, `last`): random bytes
+  and other answers no longer stay behind in the driver.
+- With a clock on the bus, `budget_ms` and the block waiting time are
+  counted by it, bus transfers included: a call returns at most the
+  transfers of one block after its deadline. `idle` is then called by the
+  clock as well. Without a clock the count is as before, in the delays
+  between polls alone.
+
+### Added
+
+- `now_ms` in `struct i2c_bus`: an optional millisecond clock. A bus
+  filled field by field with the rest zeroed needs no change. `port/pico`
+  sets it (time since boot).
+- `took_ms` in `struct se050_t1_stats`: the time a call took by that
+  clock.
+- `se050_forget_answer`, and `SE050_BUFFER_SIZE`.
+- `src/se050_t1_internal.h` (not for applications): `se050_t1_exchange`,
+  the transport's entry for the library's own files, which must send
+  while a channel is attached.
+
+### Removed
+
+- **Breaking.** `se050_t1_transceive_at_most_once`: it was the same call
+  as `se050_t1_transceive_once` since 0.3.0. Use that.
+
+### Known limitations
+
+- These changes are tested against the model and have not been run on a
+  part.
+- The answer is zeroed in the library's buffers, not in the application's
+  own copy, on the stack of the Platform SCP03 opening (the answers to
+  SELECT and INITIALIZE UPDATE, which are not secret), or in whatever the
+  bus implementation keeps. After `SE050_ERR_FORMAT` the answer stays in
+  the answer buffer until the next command or `se050_forget_answer`.
+- Without a clock on the bus (`now_ms` NULL), `budget_ms` still counts
+  only the waits between polls, and a call can take longer than its
+  budget by the time of its transfers. With one, a transfer that is
+  under way at the deadline is not cut short: the bus implementation
+  bounds it.
+- In the clear, `se050_t1_transceive` and `se050_t1_transceive_once`
+  still send whatever command they are given. The library does not stop
+  an application from sending one that changes the chip.
+- The other limitations of 0.3.0 stand: published default keys, error
+  status words not authenticated in the channel, no key commands, one
+  part.
+
 ## [0.3.0] - 2026-12-24
 
 A command is never sent twice by `_once`, and the channel opens only on

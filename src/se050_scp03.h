@@ -8,6 +8,7 @@
  * How it is used:
  *
  *   struct se050_scp03 scp;
+ *   se050_set_buffer(&t, buf, sizeof(buf));   (se050_apdu.h; SE050_BUFFER_SIZE bytes)
  *   r = se050_scp03_open(&t, &scp, &keys, host_challenge, &sw);
  *   ... se050_get_random(&t, ...) and the other commands of se050_apdu.h,
  *       now sent through the channel ...
@@ -73,9 +74,10 @@
  *    se050_scp03_close is called.
  *  - se050_select is refused (SE050_T1_ERR_ARG) while a channel is attached:
  *    selecting the applet again ends the channel on the chip.
- *  - se050_t1_transceive and se050_t1_transceive_once still send whatever
- *    they are given, in the clear, around the channel. Do not use them
- *    while it is open.
+ *  - se050_t1_transceive and se050_t1_transceive_once, which send whatever
+ *    they are given in the clear, are refused (SE050_T1_ERR_ARG, nothing
+ *    sent) from se050_scp03_open until se050_scp03_close, after a failed
+ *    open or a closed channel too: nothing goes around the channel.
  *
  * Status: written from NXP's Plug & Trust middleware and tested against
  * the model in test/fake_se050.c. Run once on an SE050E2 (2026-12-19):

@@ -92,8 +92,10 @@
  *     nothing to acknowledge.
  *
  * Choices of this code, not from the sources:
- *  - Two limits on waiting, both counted in the 1 ms delays between polls
- *    and between write attempts: the block waiting time of N (BWT, or
+ *  - Two limits on waiting, both counted by the bus's clock if it has one
+ *    (i2c_bus.h, now_ms: the transfers' own time is then counted, read
+ *    after every transfer and delay), and otherwise in the 1 ms delays
+ *    between polls and between write attempts only: the block waiting time of N (BWT, or
  *    multiplier x BWT after a WTX answer), after which the chip is taken
  *    to have failed to answer; and a deadline for the whole call
  *    (budget_ms), which no number of WTX requests can lengthen. A WTX
@@ -196,14 +198,14 @@
     by se050_t1_transceive_once: that the chip never runs a command it
     answers so is the protocol's promise, not yet seen on the part. The
     call fails, outcome unknown, cause SE050_T1_ERR_CRC. (Until 0.2.0
-    _once made that one exception and only
-    se050_t1_transceive_at_most_once did not; issue #11.)
+    _once made that one exception; issue #11.)
   - An S request whose answer does not come leaves the sequence numbers
  *    unknown (the chip may have reset its own and the answer been lost), so
  *    a failed RESYNCH or GET ATR marks the link for a RESYNCH before the
  *    next command, or for a soft reset if its retries were used up (O).
  */
 #include "se050_t1.h"
+#include "se050_t1_internal.h"
 
 #include <string.h>
 
@@ -261,16 +263,49 @@ const char *se050_t1_strerror(int err) {
   }
 }
 
-static void wait(struct se050_t1 *t) {
-  t->bus.delay_ms(t->bus.ctx, POLL_MS);
-  t->stats.waited_ms += POLL_MS;
-  t->left_ms = t->left_ms > POLL_MS ? t->left_ms - POLL_MS : 0;
-  t->block_left_ms = t->block_left_ms > POLL_MS ? t->block_left_ms - POLL_MS : 0;
-  t->idle_count += POLL_MS;
+/* ms of the deadline and of the block waiting time have gone by. */
+static void spend(struct se050_t1 *t, uint32_t ms) {
+  t->left_ms = t->left_ms > ms ? t->left_ms - ms : 0;
+  t->block_left_ms = t->block_left_ms > ms ? t->block_left_ms - ms : 0;
+  t->idle_count = ms < SE050_T1_IDLE_MS - t->idle_count ? t->idle_count + ms : SE050_T1_IDLE_MS;
   if (t->idle_count >= SE050_T1_IDLE_MS) {
     t->idle_count = 0;
     if (t->idle) t->idle(t->idle_ctx);
   }
+}
+
+/* With a clock on the bus: count the time gone by since it was last read,
+ * whatever took it (a transfer, a delay, the caller's idle()). Called
+ * after every transfer and delay. The subtraction is right across a wrap
+ * of the clock. Without a clock it does nothing, and only wait() counts. */
+static void clock_tick(struct se050_t1 *t) {
+  uint32_t now;
+
+  if (!t->bus.now_ms) return;
+  now = t->bus.now_ms(t->bus.ctx);
+  spend(t, now - t->clock);
+  t->clock = now;
+}
+
+static void wait(struct se050_t1 *t) {
+  t->bus.delay_ms(t->bus.ctx, POLL_MS);
+  t->stats.waited_ms += POLL_MS;
+  if (t->bus.now_ms) clock_tick(t);
+  else spend(t, POLL_MS);
+}
+
+static int bus_write(struct se050_t1 *t, const uint8_t *buf, size_t len) {
+  int r = t->bus.write(t->bus.ctx, t->addr, buf, len);
+
+  clock_tick(t);
+  return r;
+}
+
+static int bus_read(struct se050_t1 *t, uint8_t *buf, size_t len) {
+  int r = t->bus.read(t->bus.ctx, t->addr, buf, len);
+
+  clock_tick(t);
+  return r;
 }
 
 /* Write t->last, trying again while the chip does not acknowledge (J).
@@ -285,7 +320,7 @@ static int write_last(struct se050_t1 *t, bool must) {
 
   for (i = 0; i < WRITE_TRIES; i++) {
     if (t->left_ms == 0 && !must) return SE050_T1_ERR_TIMEOUT;
-    r = t->bus.write(t->bus.ctx, t->addr, t->last, t->last_len);
+    r = bus_write(t, t->last, t->last_len);
     if (r == I2C_BUS_OK) {
       if (t->trace) t->trace(t->trace_ctx, true, t->last, t->last_len); /* a block the chip acknowledged */
       t->block_left_ms = t->bwt_ms; /* N: the chip's time for this block */
@@ -331,14 +366,14 @@ static int receive(struct se050_t1 *t) {
     if (t->left_ms == 0 || t->block_left_ms == 0) return RX_TIMEOUT;
     wait(t);
     t->stats.polls++;
-    r = t->bus.read(t->bus.ctx, t->addr, t->rx, 3);
+    r = bus_read(t, t->rx, 3);
     if (r == I2C_BUS_OK) break;
     if (r == I2C_BUS_NACK) t->stats.nacked++;
     else t->stats.bus_errors++;
   }
   t->rx_len = 3;
   if (t->rx[0] != NAD_FROM_CHIP) goto bad;
-  r = t->bus.read(t->bus.ctx, t->addr, t->rx + 3, (size_t) t->rx[2] + 2);
+  r = bus_read(t, t->rx + 3, (size_t) t->rx[2] + 2);
   if (r != I2C_BUS_OK) {
     if (r != I2C_BUS_NACK) t->stats.bus_errors++;
     goto bad;
@@ -387,6 +422,19 @@ static void begin(struct se050_t1 *t) {
   /* idle_count runs on from the last call: a driver that makes several
    * calls in a row still has idle() at least every SE050_T1_IDLE_MS */
   t->reset_made = false;
+  if (t->bus.now_ms) t->clock = t->began = t->bus.now_ms(t->bus.ctx);
+}
+
+/* Every call that began ends here: nothing of the exchange stays in the
+ * transport. t is the caller's and outlives the call, so the compiler
+ * cannot drop these writes as it could for a buffer on the stack. */
+static int end(struct se050_t1 *t, int r) {
+  memset(t->rx, 0, sizeof(t->rx));
+  memset(t->last, 0, sizeof(t->last));
+  t->rx_len = t->last_len = 0;
+  t->last_is_cmd = false;
+  if (t->bus.now_ms) t->stats.took_ms = t->bus.now_ms(t->bus.ctx) - t->began;
+  return r;
 }
 
 static int s_exchange(struct se050_t1 *t, uint8_t type, uint8_t *out, size_t cap, size_t *out_len);
@@ -494,8 +542,8 @@ int se050_t1_resync(struct se050_t1 *t) {
 
   begin(t);
   r = pay_reset(t);
-  if (r != SE050_T1_OK) return r;
-  return resync(t);
+  if (r == SE050_T1_OK) r = resync(t);
+  return end(t, r);
 }
 
 int se050_t1_get_atr(struct se050_t1 *t, uint8_t *atr, size_t cap, size_t *atr_len) {
@@ -505,11 +553,11 @@ int se050_t1_get_atr(struct se050_t1 *t, uint8_t *atr, size_t cap, size_t *atr_l
   *atr_len = 0;
   begin(t);
   r = pay_reset(t);
-  if (r != SE050_T1_OK) return r;
+  if (r != SE050_T1_OK) return end(t, r);
   r = s_exchange(t, S_GET_ATR, atr, cap, atr_len);
   /* what the chip made of it is not known; unless give_up() reset the link */
   if (r != SE050_T1_OK && !t->reset_made) t->desync = true;
-  return r;
+  return end(t, r);
 }
 
 int se050_t1_soft_reset(struct se050_t1 *t, uint8_t *atr, size_t cap, size_t *atr_len) {
@@ -523,7 +571,7 @@ int se050_t1_soft_reset(struct se050_t1 *t, uint8_t *atr, size_t cap, size_t *at
     t->ns = t->nr = 0; /* E */
     t->desync = t->need_reset = false;
   }
-  return r;
+  return end(t, r);
 }
 
 static int transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
@@ -604,8 +652,9 @@ static int transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, ui
   }
 }
 
-int se050_t1_transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
-                        size_t *rsp_len) {
+/* One command and its answer; see se050_t1.h. */
+static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
+                    size_t *rsp_len) {
   int r;
 
   t->outcome_unknown = false;
@@ -616,14 +665,14 @@ int se050_t1_transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, 
   begin(t);
   if (t->need_reset) {
     r = pay_reset(t);
-    if (r != SE050_T1_OK) return r;
+    if (r != SE050_T1_OK) return end(t, r);
   } else if (t->desync) {
     r = resync(t);
-    if (r != SE050_T1_OK) return r;
+    if (r != SE050_T1_OK) return end(t, r);
   }
   /* If the recovery took the last of the deadline, the command is not sent:
    * the chip could run it with no time left to read its answer. */
-  if (t->left_ms == 0) return SE050_T1_ERR_TIMEOUT;
+  if (t->left_ms == 0) return end(t, SE050_T1_ERR_TIMEOUT);
   r = transceive(t, cmd, cmd_len, rsp, cap, rsp_len);
   /* Anything but a whole answer leaves the two ends unsure of each other's
    * sequence numbers. An answer too large for the buffer was received
@@ -632,20 +681,37 @@ int se050_t1_transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, 
   if (r != SE050_T1_OK && !t->reset_made) t->desync = true; /* give_up() has put both ends in step */
   if (r == SE050_T1_OK) t->outcome_unknown = false;
   if (t->outcome_unknown) t->cause = r;
-  return r;
+  return end(t, r);
+}
+
+int se050_t1_exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
+                      size_t *rsp_len, bool once) {
+  int r;
+
+  if (!t) return SE050_T1_ERR_ARG;
+  t->once = once;
+  r = exchange(t, cmd, cmd_len, rsp, cap, rsp_len);
+  t->once = false;
+  return once && r != SE050_T1_OK && t->outcome_unknown ? SE050_T1_ERR_UNKNOWN : r;
+}
+
+/* The public calls send in the clear whatever they are given: refused
+ * while a channel is attached, which they would go around. */
+static bool refused(struct se050_t1 *t) {
+  if (!t || !t->scp03) return false;
+  t->outcome_unknown = false; /* nothing was sent */
+  t->cause = SE050_T1_OK;
+  return true;
+}
+
+int se050_t1_transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
+                        size_t *rsp_len) {
+  if (refused(t)) return SE050_T1_ERR_ARG;
+  return se050_t1_exchange(t, cmd, cmd_len, rsp, cap, rsp_len, false);
 }
 
 int se050_t1_transceive_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
                              size_t *rsp_len) {
-  int r;
-
-  t->once = true;
-  r = se050_t1_transceive(t, cmd, cmd_len, rsp, cap, rsp_len);
-  t->once = false;
-  return r != SE050_T1_OK && t->outcome_unknown ? SE050_T1_ERR_UNKNOWN : r;
-}
-
-int se050_t1_transceive_at_most_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp,
-                                     size_t cap, size_t *rsp_len) {
-  return se050_t1_transceive_once(t, cmd, cmd_len, rsp, cap, rsp_len);
+  if (refused(t)) return SE050_T1_ERR_ARG;
+  return se050_t1_exchange(t, cmd, cmd_len, rsp, cap, rsp_len, true);
 }

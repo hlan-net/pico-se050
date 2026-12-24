@@ -42,17 +42,29 @@
  *    chip reset, end of APDU session or deep power-down requests.
  *  - IFS negotiation; the values in the ATR are reported, not used.
  *
- * Every call is bounded: it waits at most budget_ms in all (its deadline),
- * counted as the delays it asks the bus for (one millisecond between
- * polls), plus the time of the bus transfers themselves, which the bus
- * implementation bounds; answering a waiting time extension read at the
- * deadline may add up to 8 ms of write attempts. Waiting time extensions
- * are all answered but do not extend the deadline. Each block the chip owes is waited for at most
- * bwt_ms, or multiplier x bwt_ms after a WTX answer. Retries are limited to
+ * Every call is bounded by budget_ms (its deadline). How the time is
+ * counted depends on the bus (i2c_bus.h):
+ *  - with a clock (now_ms): by the clock, from the start of the call, the
+ *    bus transfers included. No block is written or polled for once the
+ *    deadline has passed, so the call returns at most the transfers of
+ *    one block, which the bus implementation bounds, after it;
+ *  - without one: as the delays the call asks the bus for (one
+ *    millisecond between polls) only. The time of the transfers
+ *    themselves then comes on top, and a call can take longer than
+ *    budget_ms by all of it.
+ * In both cases answering a waiting time extension read at the deadline
+ * may add its write attempts (up to 8 ms of delays). Waiting time
+ * extensions are all answered but do not extend the deadline. Each block
+ * the chip owes is waited for at most bwt_ms, or multiplier x bwt_ms after
+ * a WTX answer, counted the same way. Retries are limited to
  * SE050_T1_RETRIES in a row. While it waits, idle is called at least every
- * SE050_T1_IDLE_MS, for a watchdog.
+ * SE050_T1_IDLE_MS of the time counted, for a watchdog.
  *
- * Single context, not reentrant.
+ * Nothing of an exchange stays in the transport after a call: the block
+ * buffers (rx, last) are zeroed before every call returns.
+ *
+ * Single context, not reentrant; but all state is in struct se050_t1, so
+ * two chips on two buses each have their own.
  */
 #ifndef SE050_T1_H
 #define SE050_T1_H
@@ -75,7 +87,8 @@
 
 enum {
   SE050_T1_OK = 0,
-  SE050_T1_ERR_ARG = -1,         /* bad arguments, or a bus without read, write or delay */
+  SE050_T1_ERR_ARG = -1,         /* bad arguments, a bus without read, write or delay, or a call that is
+                                  * refused while an SCP03 channel is attached */
   SE050_T1_ERR_BUS = -2,         /* a block could not be written: never acknowledged */
   SE050_T1_ERR_TIMEOUT = -3,     /* no answer within the budget */
   SE050_T1_ERR_CRC = -4,         /* blocks kept arriving damaged, or the chip kept asking for ours again */
@@ -97,6 +110,7 @@ struct se050_t1_stats {
   unsigned wtx;          /* waiting time extensions answered */
   unsigned soft_resets;  /* S(interface soft reset) sent after the retries were used up */
   uint32_t waited_ms;    /* delays asked of the bus */
+  uint32_t took_ms;      /* the whole call by the bus's clock, transfers included; 0 without a clock */
 };
 
 struct se050_scp03;
@@ -140,13 +154,21 @@ struct se050_t1 {
   int cause; /* with outcome_unknown: the error that ended the call */
   /* The Platform SCP03 channel the commands of se050_apdu.h go through,
    * set by se050_scp03_open and cleared by se050_scp03_close (se050_scp03.h);
-   * NULL: in the clear. The transport itself does not look at it. */
+   * NULL: in the clear. While it is set, se050_t1_transceive and
+   * se050_t1_transceive_once refuse to send: they would go around it. */
   struct se050_scp03 *scp03;
+  /* The answer buffer of the commands of se050_apdu.h: the caller's, given
+   * with se050_set_buffer. The transport does not look at it. */
+  uint8_t *answer;
+  size_t answer_cap;
+  size_t answer_len; /* the data kept in it for se050_last_answer */
 
   /* internal */
   uint32_t left_ms;
   uint32_t block_left_ms;
   uint32_t idle_count;
+  uint32_t clock;                   /* the bus's clock when time was last counted */
+  uint32_t began;                   /* ... and at the start of the call */
   bool reset_made;                  /* give_up() made the soft reset in this call */
   uint8_t rx[SE050_T1_FRAME_MAX];
   size_t rx_len;
@@ -183,7 +205,13 @@ int se050_t1_soft_reset(struct se050_t1 *t, uint8_t *atr, size_t cap, size_t *at
  * goes with se050_t1_transceive_once. If the last
  * call ended midway, it first resynchronises; if that takes the whole
  * deadline, the command is not sent and the call returns
- * SE050_T1_ERR_TIMEOUT. */
+ * SE050_T1_ERR_TIMEOUT.
+ *
+ * It sends whatever it is given, in the clear. While a Platform SCP03
+ * channel is attached (t->scp03, from se050_scp03_open until
+ * se050_scp03_close) it is refused with SE050_T1_ERR_ARG and nothing is
+ * sent: a command in the clear would go around the channel and put its
+ * counters out of step. The same holds for se050_t1_transceive_once. */
 int se050_t1_transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
                         size_t *rsp_len);
 
@@ -205,14 +233,10 @@ int se050_t1_transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, 
  * (RESYNCH, R-blocks, answers to WTX) are retried as usual. Other failures
  * and success are returned as se050_t1_transceive returns them.
  *
- * Before 0.3.0 this call still sent the command again in that second case;
- * se050_t1_transceive_at_most_once did not. They are now the same. */
+ * (se050_t1_transceive_at_most_once of 0.2.0 and 0.3.0 was the same call
+ * and is gone in 0.4.0: use this one.) */
 int se050_t1_transceive_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
                              size_t *rsp_len);
-
-/* The same as se050_t1_transceive_once; kept for callers of 0.2.0. */
-int se050_t1_transceive_at_most_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp,
-                                     size_t cap, size_t *rsp_len);
 
 /* The CRC of a block, as it is sent: first byte, then second. Exposed for
  * the tests and the fake chip. */

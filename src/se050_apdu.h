@@ -30,8 +30,14 @@
  * leaves the channel out and needs neither se050_scp03.c nor
  * se050_aes.c; t->scp03 must then stay NULL.
  *
- * The answers share one buffer of SE050_RSP_MAX bytes inside se050_apdu.c,
- * so these functions are not reentrant, as the transport is not.
+ * The answer buffer is the caller's: give one with se050_set_buffer after
+ * se050_t1_init and before the first command. The library keeps no state
+ * outside struct se050_t1 and that buffer, so two chips each have their
+ * own; one chip's calls are still not reentrant, as the transport is not.
+ * Every command zeroes the buffer before it returns, once the result has
+ * been copied to where the caller asked (random bytes do not stay behind
+ * in it); only after SE050_ERR_FORMAT is the answer kept, for
+ * se050_last_answer.
  */
 #ifndef SE050_APDU_H
 #define SE050_APDU_H
@@ -44,7 +50,11 @@
 
 #define SE050_SW_OK 0x9000
 #define SE050_RANDOM_MAX 128 /* this code's limit per command; the answer then fits one block */
-#define SE050_RSP_MAX 1024   /* the largest answer taken, status word included; a longer one is SE050_T1_ERR_OVERFLOW */
+#define SE050_RSP_MAX 1024   /* an answer of this size, status word included, fits a buffer of SE050_BUFFER_SIZE */
+/* The size of answer buffer that takes every answer of SE050_RSP_MAX
+ * bytes, in the clear and through a Platform SCP03 channel, where an
+ * answer is up to 24 bytes longer on the wire (SE050_SCP03_OVERHEAD). */
+#define SE050_BUFFER_SIZE (SE050_RSP_MAX + 24)
 
 /* Values in the answers, as [P&T] se05x_enums.h and [NK] have them; see
  * se050_apdu.c. */
@@ -67,6 +77,18 @@ enum {
   SE050_ERR_SCP03_MAC = -23,    /* an answer's MAC or padding did not verify; the channel is closed */
   SE050_ERR_SCP03_CLOSED = -24, /* the channel was closed by an earlier failure; nothing was sent */
 };
+
+/* Give the commands their answer buffer: cap bytes at buf, the caller's,
+ * which must stay valid for as long as commands are sent on t. Call it
+ * after se050_t1_init (which clears it) and before the first command or
+ * se050_scp03_open; a command without a buffer is SE050_T1_ERR_ARG and
+ * sends nothing. SE050_BUFFER_SIZE bytes take every answer. A smaller
+ * buffer is allowed, for an image that sends only commands with short
+ * answers (GetRandom of n bytes answers n + 6 bytes in the clear, at most
+ * n + 30 on the wire in a channel): an answer that does not fit is
+ * SE050_T1_ERR_OVERFLOW. May be called again with another buffer between
+ * commands; the old one is not zeroed by that. */
+void se050_set_buffer(struct se050_t1 *t, uint8_t *buf, size_t cap);
 
 /* The exact command bytes, for reports and tests. */
 extern const uint8_t se050_cmd_select[22];
@@ -146,10 +168,15 @@ void se050_cmd_read_id_list(uint16_t offset, uint8_t cmd[16]);
 void se050_cmd_check_object_exists(uint32_t id, uint8_t cmd[11]);
 void se050_cmd_read_attributes(uint32_t id, uint8_t cmd[11]);
 
-/* The data of the last answer (without its status word), as it came, for
- * a report of an answer that did not have the expected form. Valid until
- * the next command. */
-const uint8_t *se050_last_answer(size_t *len);
+/* After a command returned SE050_ERR_FORMAT: the data of its answer
+ * (without its status word; in a channel, decrypted), as it came, for a
+ * report. It is in the caller's buffer, kept until the next command on t
+ * or se050_forget_answer. After any other result the buffer has been
+ * zeroed and *len is 0. */
+const uint8_t *se050_last_answer(const struct se050_t1 *t, size_t *len);
+
+/* Zero the answer buffer now, all of it. */
+void se050_forget_answer(struct se050_t1 *t);
 
 const char *se050_strerror(int err);
 

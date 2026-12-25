@@ -116,8 +116,17 @@ int se050_get_timestamp(struct se050_t1 *t, uint8_t ts[SE050_TIMESTAMP_LEN], uin
  *  - DeleteAll is not here and is never sent.
  *  - What is done can be undone on the same part: a key generated is
  *    deleted with se050_delete_object. The pair is persistent and is made
- *    with no policy and no limit of attempts, so the applet's default
- *    policy applies; what that allows is TO BE CHECKED on a part.
+ *    with no policy, so the applet's default policy applies: by NXP's
+ *    APDU specification (AN12413, read 2026-12-25) every operation the
+ *    object's class has, for every user, deleting included, with no
+ *    secure messaging required. That is what lets the pair be deleted
+ *    again, and it is NOT what a key that guards something wants.
+ *  - A POLICY IS FIXED WHEN THE OBJECT IS CREATED and cannot be changed
+ *    afterwards (AN12413: "A policy set can be specified when creating an
+ *    object and it is not modifiable"). There is no way here to give
+ *    one: a policy can also forbid deleting, which cannot be undone, so
+ *    policies wait for their own work (CONTRIBUTING.md). A key that needs
+ *    its own rules must then be made anew, not converted.
  *
  * Generating a pair, and deleting an object, use up write cycles of the
  * chip's flash; neither belongs in a loop.
@@ -143,9 +152,10 @@ void se050_cmd_delete_object(uint32_t id, uint8_t cmd[11]);
 
 /* WriteECKey with neither key given: the chip generates a persistent key
  * pair on NIST P-256 as object id. The private key never leaves the chip.
- * What the chip does when the object exists already (the sources suggest
- * it makes a new pair in its place) is TO BE CHECKED: call
- * se050_check_object_exists first and do not generate over an object. */
+ * When the object exists already, AN12413 says a write updates its value
+ * and keeps its attributes; for a generated pair that is TO BE CHECKED.
+ * Call se050_check_object_exists first and do not generate over an
+ * object. */
 int se050_p256_generate(struct se050_t1 *t, uint32_t id, uint16_t *sw);
 
 /* The public key of pair id: ReadObject, which must answer exactly

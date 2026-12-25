@@ -62,6 +62,12 @@ A release is made from `main`, and only when:
        git tag -a vX.Y.Z -m "pico-se050 X.Y.Z"
        git push origin vX.Y.Z
 
+   Without a computer: on GitHub, Actions, "release", "Run workflow",
+   on `main`, with "Create the tag" ticked. The workflow then makes the
+   tag itself, on the commit it has just tested, and goes on as in
+   step 4. GitHub's own release form is no substitute: it creates the tag
+   only when it publishes a release, and the workflow refuses a tag whose
+   release is already published.
 4. The tag starts the `release` workflow
    (`.github/workflows/release.yml`). It checks that the tag matches the
    version in `src/se050_version.h`, is on `main` and has a section in
@@ -106,7 +112,8 @@ turning on once:
   release's tag and files cannot be changed afterwards.
 
 To try the release workflow without a tag, start it by hand from the
-Actions page ("Run workflow"): it runs as the rehearsal does.
+Actions page ("Run workflow") and leave "Create the tag" off: it runs as
+the rehearsal does.
 
 ## Security fixes
 

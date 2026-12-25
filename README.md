@@ -28,7 +28,7 @@ seen on a part and what has not.
 | `src/se050_t1.h`, `.c` | T=1 over I2C: framing, CRC, sequence numbers, chained answers, R-blocks, RESYNCH, GET ATR, soft reset, waiting time extensions, a bounded deadline per call, and telling a failure that leaves a command's fate unknown from one that does not. |
 | `src/se050_version.h` | The version of the library, as macros. |
 | `src/se050_apdu.h`, `.c` | SELECT of the IoT applet, GetVersion, GetRandom, ReadECCurveList, GetFreeMemory, ReadIDList, CheckObjectExists, ReadAttributes. **All of them only read.** |
-| `src/se050_unverified.h`, `.c` | **Unverified** commands: ReadObject (and the chip's unique identifier), ReadType, ReadSize, GetTimestamp. Tested against the model only, not run on a part, and left out of the build unless `SE050_UNVERIFIED` is defined (CMake `PICO_SE050_UNVERIFIED=ON`). |
+| `src/se050_unverified.h`, `.c` | **Unverified** commands: ReadObject (and the chip's unique identifier), ReadType, ReadSize, GetTimestamp; and for an EC key pair on NIST P-256: generate, public key, sign, verify, ECDH, and delete. Tested against the model only, **not run on a part**, and left out of the build unless `SE050_UNVERIFIED` is defined (CMake `PICO_SE050_UNVERIFIED=ON`). The key commands change the chip. |
 | `src/se050_scp03.h`, `.c` | Platform SCP03: a channel to the chip that is encrypted and authenticated both ways, which the commands above then go through. Run once on an SE050E2. Optional: `PICO_SE050_SCP03=OFF` (CMake) or `SE050_NO_SCP03` leaves it out. |
 | `src/se050_aes.h`, `.c` | AES-128 and AES-CMAC for SCP03, without a lookup that depends on a secret. |
 | `port/pico/i2c_bus_pico.h`, `.c` | The bus on an RP2040 or RP2350 with the Pico SDK: either controller, any pins, every transfer with a timeout. |
@@ -38,8 +38,8 @@ seen on a part and what has not.
 | `docs/se050.md` | The chip, the protocol and every command, with the source of each byte. |
 | `docs/status.md` | Every function that reaches the chip, and whether it is verified (run on a part) or unverified (the model only). |
 
-Not here (yet): commands that create, use or delete keys, applet
-sessions, changing the SCP03 keys (PUT KEY), commands longer than one
+Not here (yet), outside the unverified commands: commands that create,
+use or delete keys, applet sessions, changing the SCP03 keys (PUT KEY), commands longer than one
 block (254 bytes). New commands join unverified, tested against the
 model only and left out of the default build, until they have run on a
 part: see `docs/status.md` and `CONTRIBUTING.md`.

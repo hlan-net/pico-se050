@@ -2459,6 +2459,263 @@ static void test_unverified(void) {
   se050_scp03_close(&t, &scp);
 }
 
+
+/* The unverified key commands: an EC key pair on NIST P-256. The model
+ * does no elliptic curve arithmetic (fake_se050.h): these tests are about
+ * the bytes, the rules of a command that changes the chip, and what the
+ * code does with each answer. */
+#define KEY_ID 0x00C0FFEEu
+
+static void test_unverified_keys(void) {
+  static const uint8_t gen[14] = {0x80, 0x01, 0x61, 0x00, 0x09, 0x41, 0x04, 0x00, 0xC0, 0xFF, 0xEE, 0x42, 0x01, 0x03};
+  static const uint8_t sign_head[16] = {0x80, 0x03, 0x0C, 0x09, 0x2B, 0x41, 0x04, 0x00,
+                                        0xC0, 0xFF, 0xEE, 0x42, 0x01, 0x21, 0x43, 0x20};
+  static const uint8_t verify_head[16] = {0x80, 0x03, 0x0C, 0x0A, 0x73, 0x41, 0x04, 0x00,
+                                          0xC0, 0xFF, 0xEE, 0x42, 0x01, 0x21, 0x43, 0x20};
+  static const uint8_t ecdh_head[15] = {0x80, 0x03, 0x01, 0x0F, 0x00, 0x00, 0x49, 0x41,
+                                        0x04, 0x00, 0xC0, 0xFF, 0xEE, 0x42, 0x41};
+  static const uint8_t del[11] = {0x80, 0x04, 0x00, 0x28, 0x06, 0x41, 0x04, 0x00, 0xC0, 0xFF, 0xEE};
+  static const uint32_t not_users[] = {0x00000000, 0x7C000000, 0x7D000000, 0x7FFF0201, 0x7FFF0206, 0x80000000,
+                                       0xEF000000, 0xF0000100, 0xF0000101, 0xFFFFFFFF};
+  uint8_t cmd[SE050_CMD_P256_VERIFY_MAX], digest[32], sig[SE050_P256_SIGNATURE_MAX], sig2[SE050_P256_SIGNATURE_MAX];
+  uint8_t pub[65], pub2[65], peer[65], secret[32], secret2[32], result, ty, tr;
+  size_t n, n2, i, len;
+  uint16_t sw;
+  unsigned writes;
+  int ok, r;
+
+  for (i = 0; i < 32; i++) digest[i] = (uint8_t) (0xD0 + i);
+  peer[0] = 0x04;
+  for (i = 1; i < 65; i++) peer[i] = (uint8_t) (0x11 * i);
+  for (i = 0; i < 70; i++) sig[i] = (uint8_t) (0x30 + i);
+
+  /* the bytes */
+  se050_cmd_p256_generate(KEY_ID, cmd);
+  check("keys: WriteECKey generating 00C0FFEE is exactly 80 01 61 00 09 41 04 00 C0 FF EE 42 01 03", !memcmp(cmd, gen, 14));
+  se050_cmd_p256_sign(KEY_ID, digest, cmd);
+  check("keys: ECDSASign is exactly 80 03 0C 09 2B 41 04 <id> 42 01 21 43 20 <digest>",
+        !memcmp(cmd, sign_head, 16) && !memcmp(cmd + 16, digest, 32));
+  n = se050_cmd_p256_verify(KEY_ID, digest, sig, 70, cmd);
+  check("keys: ECDSAVerify is exactly 80 03 0C 0A 73 41 04 <id> 42 01 21 43 20 <digest> 45 46 <signature>",
+        n == 120 && !memcmp(cmd, verify_head, 16) && !memcmp(cmd + 16, digest, 32) && cmd[48] == 0x45 && cmd[49] == 70 &&
+            !memcmp(cmd + 50, sig, 70));
+  for (ok = 1, i = SE050_P256_SIGNATURE_MIN; i <= SE050_P256_SIGNATURE_MAX; i++) {
+    n = se050_cmd_p256_verify(KEY_ID, digest, sig, i, cmd);
+    ok &= n == 50 + i && cmd[4] == n - 5 && cmd[49] == i && cmd[4] < 0x80;
+  }
+  check("keys: ECDSAVerify for every signature length: Lc and the signature's length agree", ok);
+  se050_cmd_p256_ecdh(KEY_ID, peer, cmd);
+  check("keys: ECDH is exactly 80 03 01 0F 00 00 49 41 04 <id> 42 41 <public key> 00 00",
+        !memcmp(cmd, ecdh_head, 15) && !memcmp(cmd + 15, peer, 65) && cmd[80] == 0 && cmd[81] == 0);
+  se050_cmd_delete_object(KEY_ID, cmd);
+  check("keys: DeleteSecureObject 00C0FFEE is exactly 80 04 00 28 06 41 04 00 C0 FF EE", !memcmp(cmd, del, 11));
+  for (ok = 1, i = 0; i < 100000; i++) {
+    uint32_t id = i < 4 ? (uint32_t[]){0, 0x2A2A2A2A, 0x28282828, 0xFFFFFFFF}[i] : next_id();
+    uint8_t a[14], b[11];
+
+    se050_cmd_p256_generate(id, a);
+    se050_cmd_delete_object(id, b);
+    ok &= !memcmp(a, gen, 7) && !memcmp(a + 11, gen + 11, 3) && !memcmp(b, del, 7) && !memcmp(a + 7, b + 7, 4);
+    ok &= b[1] == 0x04 && b[3] == 0x28 && b[3] != 0x2A; /* never DeleteAll */
+  }
+  check("keys: for 100000 identifiers only the identifier changes; delete stays P2 28h, never 2Ah (DeleteAll)", ok);
+
+  /* only the application's identifiers */
+  start_unverified();
+  writes = fake.writes;
+  for (ok = 1, i = 0; i < sizeof(not_users) / sizeof(not_users[0]); i++) {
+    ok &= se050_p256_generate(&t, not_users[i], &sw) == SE050_T1_ERR_ARG;
+    ok &= se050_delete_object(&t, not_users[i], &sw) == SE050_T1_ERR_ARG;
+  }
+  check("keys: generate and delete refuse identifiers outside 00000001 to 7BFFFFFF, and send nothing",
+        ok && fake.writes == writes);
+  {
+    size_t dl;
+
+    se050_cmd_delete_object(0x7FFF0201, cmd);
+    r = se050_exchange_once(&t, cmd, 11, &dl, &sw);
+    check("keys: the model counts a delete of the applet's object as one that may not reach the chip",
+          fake.forbidden == 1 && r == SE050_ERR_SW && fake.delete_cmds == 0);
+    se050_cmd_p256_generate(0xF0000100, cmd);
+    r = se050_exchange_once(&t, cmd, 14, &dl, &sw);
+    check("keys: ... and generating over an object NXP provisioned", fake.forbidden == 2 && fake.gen_cmds == 0);
+    r = se050_exchange_once(&t, (const uint8_t[]){0x80, 0x04, 0x00, 0x2A, 0x00}, 5, &dl, &sw);
+    check("keys: ... and DeleteAll, which is on no list", fake.forbidden == 3 && fake.nids == 4);
+    fake.forbidden = 0;    /* sent on purpose */
+    fake.unknown_apdus = 0; /* and unknown to the model on purpose */
+    se050_forget_answer(&t);
+  }
+
+  /* the life of a key, in the clear */
+  start_unverified();
+  r = se050_check_object_exists(&t, KEY_ID, &result, &sw);
+  check("keys: before, the object does not exist", r == SE050_T1_OK && result == SE050_RESULT_FAILURE);
+  r = se050_p256_generate(&t, KEY_ID, &sw);
+  check("keys: generate", r == SE050_T1_OK && sw == 0x9000 && fake.gen_cmds == 1);
+  check("... with the command's bytes on the bus", fake.last_apdu_len == 14 && !memcmp(fake.last_apdu, gen, 14));
+  r = se050_check_object_exists(&t, KEY_ID, &result, &sw);
+  check("... the object exists", r == SE050_T1_OK && result == SE050_RESULT_SUCCESS);
+  r = se050_read_type(&t, KEY_ID, &ty, &tr, &sw);
+  check("... and is a persistent EC key pair", r == SE050_T1_OK && ty == 0x29 && tr == SE050_PERSISTENT);
+  r = se050_p256_public_key(&t, KEY_ID, pub, &sw);
+  check("keys: the public key is 65 bytes beginning with 04h", r == SE050_T1_OK && pub[0] == 0x04);
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  check("keys: sign gives a signature", r == SE050_T1_OK && n == 70 && sig[0] == 0x30 && fake.sign_cmds == 1);
+  check("... with the command's bytes on the bus",
+        fake.last_apdu_len == 48 && !memcmp(fake.last_apdu, sign_head, 16) && !memcmp(fake.last_apdu + 16, digest, 32));
+  check("... and the answer buffer zeroed afterwards", all_zero(answer_buf, sizeof(answer_buf)));
+  r = se050_p256_verify(&t, KEY_ID, digest, sig, n, &result, &sw);
+  check("keys: verify says the signature is good", r == SE050_T1_OK && result == SE050_RESULT_SUCCESS && fake.verify_cmds == 1);
+  check("... with the command's bytes on the bus",
+        fake.last_apdu_len == 120 && !memcmp(fake.last_apdu, verify_head, 16) && !memcmp(fake.last_apdu + 50, sig, 70));
+  digest[5] ^= 1;
+  r = se050_p256_verify(&t, KEY_ID, digest, sig, n, &result, &sw);
+  check("keys: verify over another digest says it is not", r == SE050_T1_OK && result == SE050_RESULT_FAILURE);
+  digest[5] ^= 1;
+  sig[40] ^= 1;
+  r = se050_p256_verify(&t, KEY_ID, digest, sig, n, &result, &sw);
+  check("keys: verify of a changed signature says it is not", r == SE050_T1_OK && result == SE050_RESULT_FAILURE);
+  sig[40] ^= 1;
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  check("keys: ECDH gives 32 bytes", r == SE050_T1_OK && fake.ecdh_cmds == 1 && !all_zero(secret, 32));
+  check("... with the command's bytes on the bus",
+        fake.last_apdu_len == 82 && !memcmp(fake.last_apdu, ecdh_head, 15) && !memcmp(fake.last_apdu + 15, peer, 65));
+  check("... and the secret zeroed in the answer buffer", all_zero(answer_buf, sizeof(answer_buf)));
+  r = se050_delete_object(&t, KEY_ID, &sw);
+  check("keys: delete", r == SE050_T1_OK && sw == 0x9000 && fake.delete_cmds == 1);
+  check("... with the command's bytes on the bus", fake.last_apdu_len == 11 && !memcmp(fake.last_apdu, del, 11));
+  r = se050_check_object_exists(&t, KEY_ID, &result, &sw);
+  check("... the object is gone", r == SE050_T1_OK && result == SE050_RESULT_FAILURE && fake.nids == 4);
+  r = se050_p256_sign(&t, KEY_ID, digest, sig2, sizeof(sig2), &n2, &sw);
+  check("keys: sign with a key that is not there: the chip's status word", r == SE050_ERR_SW && sw == 0x6985 && n2 == 0);
+  r = se050_delete_object(&t, KEY_ID, &sw);
+  check("keys: delete of an object that is not there: the chip's status word", r == SE050_ERR_SW && sw == 0x6985);
+  check("... nothing in all of this was outside the list of what may reach the chip", fake.forbidden == 0);
+  check("... and the objects the chip came with are untouched",
+        fake.ids[0] == 0x7FFF0201 && fake.ids[1] == 0x7FFF0206 && fake.ids[2] == 0x7FFF3001 && fake.ids[3] == 0x10203040);
+
+  /* a new pair differs; another key signs differently */
+  start_unverified();
+  se050_p256_generate(&t, KEY_ID, &sw);
+  se050_p256_generate(&t, KEY_ID + 1, &sw);
+  se050_p256_public_key(&t, KEY_ID, pub, &sw);
+  se050_p256_public_key(&t, KEY_ID + 1, pub2, &sw);
+  se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  se050_p256_sign(&t, KEY_ID + 1, digest, sig2, sizeof(sig2), &n2, &sw);
+  check("keys: two pairs have different public keys and signatures", memcmp(pub, pub2, 65) && memcmp(sig, sig2, 70));
+  r = se050_p256_verify(&t, KEY_ID + 1, digest, sig, n, &result, &sw);
+  check("keys: one pair's signature does not verify with the other", r == SE050_T1_OK && result == SE050_RESULT_FAILURE);
+  se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  se050_p256_ecdh(&t, KEY_ID + 1, peer, secret2, &sw);
+  check("keys: and they agree on different secrets with the same other side", memcmp(secret, secret2, 32));
+  r = se050_p256_generate(&t, 0x10203040, &sw);
+  check("keys: generate over an object that is not a key pair: the chip's status word", r == SE050_ERR_SW && sw == 0x6986);
+
+  /* at most once: the command is never put on the bus a second time */
+  start_unverified();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = 0x81; /* the chip asks for the command again */
+  r = se050_p256_generate(&t, KEY_ID, &sw);
+  check("keys: generate, and the chip asks for the block again: sent once, SE050_T1_ERR_UNKNOWN",
+        r == SE050_T1_ERR_UNKNOWN && t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == 1 && fake.gen_cmds == 0);
+  start_unverified();
+  fake.corrupt_answer = 200; /* the chip ran it; its answer never arrives whole */
+  r = se050_p256_generate(&t, KEY_ID, &sw);
+  check("keys: generate, and the answer is lost: SE050_T1_ERR_UNKNOWN, the command sent once, and it did run",
+        r == SE050_T1_ERR_UNKNOWN && fake.gen_cmds == 1 && fake.i_blocks_in == 1);
+  fake.corrupt_answer = 0;
+  fake.corrupt_out = 0;
+  se050_t1_resync(&t);
+  r = se050_check_object_exists(&t, KEY_ID, &result, &sw);
+  check("... which reading the chip's state afterwards shows", r == SE050_T1_OK && result == SE050_RESULT_SUCCESS);
+  start_unverified();
+  se050_p256_generate(&t, KEY_ID, &sw);
+  fake.r_instead = 1;
+  fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0));
+  writes = fake.i_blocks_in;
+  r = se050_delete_object(&t, KEY_ID, &sw);
+  check("keys: delete, and the chip asks again: sent once, SE050_T1_ERR_UNKNOWN",
+        r == SE050_T1_ERR_UNKNOWN && fake.i_blocks_in == writes + 1 && fake.delete_cmds == 0);
+  start_unverified();
+  se050_p256_generate(&t, KEY_ID, &sw);
+  fake.r_instead = 1;
+  fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0));
+  writes = fake.i_blocks_in;
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  check("keys: sign, and the chip asks again: sent once, SE050_T1_ERR_UNKNOWN, no signature",
+        r == SE050_T1_ERR_UNKNOWN && fake.i_blocks_in == writes + 1 && fake.sign_cmds == 0 && n == 0);
+
+  /* answers of another form */
+  start_unverified();
+  fake.extra_data = true;
+  r = se050_p256_generate(&t, KEY_ID, &sw);
+  check("keys: generate answered with data before the status word is refused", r == SE050_ERR_FORMAT && sw == 0x9000);
+  fake.extra_data = false;
+  fake.pub_first = 0x03;
+  r = se050_p256_public_key(&t, KEY_ID, pub, &sw);
+  check("keys: a public key that does not begin with 04h is refused", r == SE050_ERR_FORMAT);
+  r = se050_p256_public_key(&t, SE050_ID_UNIQUE_ID, pub, &sw);
+  check("keys: an object of another length is not a public key", r == SE050_ERR_FORMAT);
+  fake.sig_len = 100;
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  check("keys: a signature longer than the room for it is an overflow, nothing copied", r == SE050_T1_ERR_OVERFLOW && n == 0);
+  fake.sig_len = 0;
+  fake.secret_len = 31;
+  memset(secret, 0, sizeof(secret));
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  check("keys: a shared secret of 31 bytes is refused, and not kept", r == SE050_ERR_FORMAT && all_zero(secret, 32) &&
+                                                                       all_zero(answer_buf, sizeof(answer_buf)) &&
+                                                                       (se050_last_answer(&t, &len), len == 0));
+  fake.secret_len = 0;
+  writes = fake.writes;
+  peer[0] = 0x02;
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  peer[0] = 0x04;
+  check("keys: ECDH refuses a public key that does not begin with 04h, and verify a signature of 7 or 73 bytes; nothing sent",
+        r == SE050_T1_ERR_ARG && se050_p256_verify(&t, KEY_ID, digest, sig, 7, &result, &sw) == SE050_T1_ERR_ARG &&
+            se050_p256_verify(&t, KEY_ID, digest, sig, 73, &result, &sw) == SE050_T1_ERR_ARG && fake.writes == writes);
+  {
+    static const uint8_t two[] = {0x41, 0x02, 0x01, 0x01, 0x90, 0x00};
+
+    se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+    fake.raw_answer = two;
+    fake.raw_answer_len = sizeof(two);
+    r = se050_p256_verify(&t, KEY_ID, digest, sig, n, &result, &sw);
+    check("keys: a verify result of two bytes is refused, and is not a good signature", r == SE050_ERR_FORMAT && result == 0);
+  }
+
+  /* through a Platform SCP03 channel */
+  start_unverified();
+  check("keys: a channel opens", scp_open() == SE050_T1_OK);
+  r = se050_p256_generate(&t, KEY_ID, &sw);
+  check("keys: generate through the channel", r == SE050_T1_OK && fake.gen_cmds == 1 && fake.scp_plain_len == 14 &&
+                                               !memcmp(fake.scp_plain, gen, 14));
+  r = se050_p256_public_key(&t, KEY_ID, pub, &sw);
+  check("keys: the public key through the channel", r == SE050_T1_OK && pub[0] == 0x04);
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  check("keys: sign through the channel", r == SE050_T1_OK && n == 70 && fake.scp_plain_len == 48 &&
+                                           !memcmp(fake.scp_plain, sign_head, 16));
+  r = se050_p256_verify(&t, KEY_ID, digest, sig, n, &result, &sw);
+  check("keys: verify through the channel", r == SE050_T1_OK && result == SE050_RESULT_SUCCESS && fake.scp_plain_len == 120);
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  check("keys: ECDH through the channel", r == SE050_T1_OK && fake.scp_plain_len == 82 && !memcmp(fake.scp_plain, ecdh_head, 15));
+  r = se050_delete_object(&t, KEY_ID, &sw);
+  check("keys: delete through the channel", r == SE050_T1_OK && fake.delete_cmds == 1 && fake.scp_plain_len == 11 &&
+                                             !memcmp(fake.scp_plain, del, 11));
+  check("... six commands in the channel, each MAC good, the channel open, nothing forbidden",
+        fake.scp_wrapped == 6 && fake.scp_mac_fails == 0 && scp.open && fake.forbidden == 0);
+  r = se050_p256_generate(&t, KEY_ID, &sw);
+  fake.r_instead = 1;
+  fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0));
+  writes = fake.i_blocks_in;
+  r = se050_delete_object(&t, KEY_ID, &sw);
+  check("keys: delete in the channel, and the chip asks again: sent once, SE050_T1_ERR_UNKNOWN, the channel closed",
+        r == SE050_T1_ERR_UNKNOWN && fake.i_blocks_in == writes + 1 && fake.delete_cmds == 1 && !scp.open);
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  check("... and nothing more is sent, in the clear or otherwise", r == SE050_ERR_SCP03_CLOSED && fake.i_blocks_in == writes + 1);
+  se050_scp03_close(&t, &scp);
+}
+
 int main(void) {
   test_crc();
   test_init();
@@ -2476,6 +2733,7 @@ int main(void) {
   test_clock();
   test_channel();
   test_unverified();
+  test_unverified_keys();
   reinit();
   if (forbidden_total) printf("     the last block that was not allowed had PCB %02x\n", forbidden_last);
   check("in all of the tests, no block outside the allowed list was written to the chip", forbidden_total == 0);

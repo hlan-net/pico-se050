@@ -12,5 +12,8 @@ for a run on a part.
    (`src/se050_scp03.c`). Next: changing the platform keys to the
    application's own (PUT KEY), since the defaults are published.
 2. **Key commands**: generate an EC P-256 key pair, read its public key,
-   sign a digest and delete the key, once they have run on a part.
+   sign and verify a digest, ECDH, and delete the key. Written and
+   tested against the model, as unverified commands
+   (`src/se050_unverified.h`). Next: a run on a part, command by
+   command (`docs/status.md`).
 3. **Command chaining**, for commands longer than one block (254 bytes).

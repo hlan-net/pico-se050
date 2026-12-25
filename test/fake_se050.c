@@ -147,6 +147,41 @@ static bool is_unverified_read(const uint8_t *c, size_t n) {
   return false;
 }
 
+/* The unverified key commands (se050_unverified.h), byte by byte, written
+ * here again: WriteECKey generating a pair on NIST P-256 (80 01 61 00,
+ * the identifier, 42 01 03), ECDSASign and ECDSAVerify of a SHA-256
+ * digest (80 03 0C 09 and 0A; 42 01 21, 43 20, and for verify 45 and the
+ * signature), ECDH (80 03 01 0F with a 65-byte key beginning 04h) and
+ * DeleteSecureObject (80 04 00 28; 2Ah would be DeleteAll). Generating and
+ * deleting only for an identifier from 00000001h to 7BFFFFFFh. */
+static const uint8_t key_gen_head[7] = {0x80, 0x01, 0x61, 0x00, 0x09, 0x41, 0x04};
+static const uint8_t key_gen_tail[3] = {0x42, 0x01, 0x03};
+static const uint8_t key_sign_head[7] = {0x80, 0x03, 0x0C, 0x09, 0x2B, 0x41, 0x04};
+static const uint8_t key_verify_head[4] = {0x80, 0x03, 0x0C, 0x0A};
+static const uint8_t key_algo_digest[5] = {0x42, 0x01, 0x21, 0x43, 0x20};
+static const uint8_t key_ecdh_head[9] = {0x80, 0x03, 0x01, 0x0F, 0x00, 0x00, 0x49, 0x41, 0x04};
+static const uint8_t key_delete_head[7] = {0x80, 0x04, 0x00, 0x28, 0x06, 0x41, 0x04};
+
+static bool user_range(const uint8_t *p) {
+  uint32_t id = (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
+
+  return id >= 0x00000001 && id <= 0x7BFFFFFF;
+}
+
+/* 0 if c is none of them; otherwise 1 generate, 2 sign, 3 verify, 4 ECDH, 5 delete. */
+static int unverified_key_kind(const uint8_t *c, size_t n) {
+  if (n == 14 && !memcmp(c, key_gen_head, 7) && !memcmp(c + 11, key_gen_tail, 3) && user_range(c + 7)) return 1;
+  if (n == 48 && !memcmp(c, key_sign_head, 7) && !memcmp(c + 11, key_algo_digest, 5)) return 2;
+  if (n >= 58 && n <= 122 && !memcmp(c, key_verify_head, 4) && c[4] == n - 5 && c[5] == 0x41 && c[6] == 0x04 &&
+      !memcmp(c + 11, key_algo_digest, 5) && c[48] == 0x45 && c[49] == n - 50)
+    return 3;
+  if (n == 82 && !memcmp(c, key_ecdh_head, 9) && c[13] == 0x42 && c[14] == 0x41 && c[15] == 0x04 && c[80] == 0x00 &&
+      c[81] == 0x00)
+    return 4;
+  if (n == 11 && !memcmp(c, key_delete_head, 7) && user_range(c + 7)) return 5;
+  return 0;
+}
+
 /* ---- Platform SCP03, the chip's end ------------------------------------ */
 
 static void scp_kdf(const struct se050_aes *k, uint8_t constant, uint16_t bits, const uint8_t ctx[16], uint8_t out[16]) {
@@ -277,7 +312,7 @@ static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n,
     return scp_unwrap(f, b, n, plain, &pn, mcv, counter) && apdu_allowed(f, plain, pn, true);
   }
   if (is_read_only(b, n)) return true;
-  if (f->unverified && is_unverified_read(b, n)) return true;
+  if (f->unverified && (is_unverified_read(b, n) || unverified_key_kind(b, n))) return true;
   return f->ext_allowed && f->ext_allowed(f->ext_ctx, b, n);
 }
 
@@ -368,6 +403,140 @@ static size_t put_tlv(const struct fake_se050 *f, uint8_t tag, uint8_t *p, size_
   return i;
 }
 
+/* The model's key pairs. Nothing here is elliptic curve arithmetic: the
+ * "public key" is 04h and 64 bytes made from the identifier and how often
+ * the pair was generated, the "signature" has the shape of a DER
+ * signature (30 44 02 20 r 02 20 s) with r and s made from the digest and
+ * that key, and the "shared secret" is made from the two public keys. */
+static int key_index(const struct fake_se050 *f, uint32_t id) {
+  unsigned i;
+
+  for (i = 0; i < f->nkeys; i++)
+    if (f->keys[i] == id) return (int) i;
+  return -1;
+}
+
+static void key_public(const struct fake_se050 *f, int k, uint8_t pub[65]) {
+  uint32_t id = f->keys[k];
+  size_t i;
+
+  pub[0] = 0x04;
+  for (i = 0; i < 64; i++) pub[1 + i] = (uint8_t) ((id >> (8 * (i % 4))) ^ (i * 29 + 7) ^ (f->key_gen[k] * 0x55));
+}
+
+static void key_signature(const struct fake_se050 *f, int k, const uint8_t digest[32], uint8_t sig[70]) {
+  uint8_t pub[65];
+  size_t i;
+
+  key_public(f, k, pub);
+  memcpy(sig, ((const uint8_t[]){0x30, 0x44, 0x02, 0x20}), 4);
+  for (i = 0; i < 32; i++) sig[4 + i] = (uint8_t) (digest[i] ^ pub[1 + i]);
+  sig[4] = (uint8_t) ((sig[4] & 0x7F) | 0x01);
+  sig[36] = 0x02;
+  sig[37] = 0x20;
+  for (i = 0; i < 32; i++) sig[38 + i] = (uint8_t) (digest[31 - i] ^ pub[33 + i]);
+  sig[38] = (uint8_t) ((sig[38] & 0x7F) | 0x01);
+}
+
+static void forget_id(struct fake_se050 *f, uint32_t id) {
+  unsigned i;
+  int k = key_index(f, id);
+
+  for (i = 0; i < f->nids; i++)
+    if (f->ids[i] == id) {
+      memmove(f->ids + i, f->ids + i + 1, (f->nids - i - 1) * sizeof(f->ids[0]));
+      f->nids--;
+      break;
+    }
+  if (k >= 0) {
+    memmove(f->keys + k, f->keys + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->keys[0]));
+    memmove(f->key_gen + k, f->key_gen + k + 1, f->nkeys - (unsigned) k - 1);
+    f->nkeys--;
+  }
+}
+
+/* The answers to the unverified key commands. This model's choices, where
+ * the sources say nothing: generating over a pair makes a new pair in its
+ * place; over another object, 6986; with no room, 6A84; a key command for
+ * an object that is not a key pair of this model, and deleting an object
+ * that is not there, 6985. */
+static size_t unverified_key(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
+  int kind = unverified_key_kind(c, len), k;
+  uint32_t id = id_at(c + (kind == 4 ? 9 : 7));
+  size_t i = 0, n;
+
+  if (kind == 1) f->gen_cmds++;
+  if (kind == 2) f->sign_cmds++;
+  if (kind == 3) f->verify_cmds++;
+  if (kind == 4) f->ecdh_cmds++;
+  if (kind == 5) f->delete_cmds++;
+  if (f->sw_id_sw && id == f->sw_id) {
+    *sw = f->sw_id_sw;
+    return 0;
+  }
+  k = key_index(f, id);
+  if (kind == 1) {
+    if (k >= 0) {
+      f->key_gen[k]++;
+    } else if (holds(f, id)) {
+      *sw = 0x6986;
+      return 0;
+    } else if (f->nkeys == FAKE_SE050_KEYS || f->nids == FAKE_SE050_OBJECTS) {
+      *sw = 0x6A84;
+      return 0;
+    } else {
+      f->keys[f->nkeys] = id;
+      f->key_gen[f->nkeys++] = 1;
+      f->ids[f->nids++] = id;
+    }
+  } else if (kind == 5) {
+    if (!holds(f, id)) {
+      *sw = 0x6985;
+      return 0;
+    }
+    forget_id(f, id);
+  }
+  if (kind == 1 || kind == 5) {
+    if (f->extra_data) {
+      i = put_tlv41(f, p, 1);
+      p[i++] = 0x01;
+    }
+    return i;
+  }
+  if (k < 0) {
+    *sw = 0x6985;
+    return 0;
+  }
+  if (kind == 2) {
+    uint8_t sig[70];
+
+    key_signature(f, k, c + 16, sig);
+    n = f->sig_len ? f->sig_len : sizeof(sig);
+    i = put_tlv41(f, p, n);
+    memset(p + i, 0x30, n);
+    memcpy(p + i, sig, n < sizeof(sig) ? n : sizeof(sig));
+    return i + n;
+  }
+  if (kind == 3) {
+    uint8_t sig[70];
+
+    key_signature(f, k, c + 16, sig);
+    i = put_tlv41(f, p, 1);
+    p[i++] = c[49] == sizeof(sig) && !memcmp(c + 50, sig, sizeof(sig)) ? 0x01 : 0x02;
+    return i;
+  }
+  {
+    uint8_t pub[65];
+    size_t j;
+
+    key_public(f, k, pub);
+    n = f->secret_len ? f->secret_len : 32;
+    i = put_tlv41(f, p, n);
+    for (j = 0; j < n; j++) p[i++] = (uint8_t) (pub[1 + j % 64] ^ c[16 + j % 64]);
+    return i;
+  }
+}
+
 /* The answers to the unverified read commands. For an object that is not
  * there: 6985, and for ReadObject of one that has no contents in this
  * model: 6986; both are this model's choices, the sources do not say. */
@@ -401,9 +570,18 @@ static size_t unverified_read(struct fake_se050 *f, const uint8_t *c, size_t len
     const uint8_t *d = f->unique_id;
 
     n = f->unique_id_len ? f->unique_id_len : sizeof(f->unique_id);
+    uint8_t pub[65];
+    int k = key_index(f, id);
+
     if (own) {
       d = f->obj_data;
       n = f->obj_len;
+    } else if (k >= 0) { /* a key pair: its public key */
+      key_public(f, k, pub);
+      if (f->pub_first) pub[0] = f->pub_first;
+      i = put_tlv41(f, p, sizeof(pub));
+      memcpy(p + i, pub, sizeof(pub));
+      return i + sizeof(pub);
     } else if (id != 0x7FFF0206) {
       *sw = 0x6986;
       return 0;
@@ -415,7 +593,8 @@ static size_t unverified_read(struct fake_se050 *f, const uint8_t *c, size_t len
   }
   if (c[3] == 0x26) { /* ReadType */
     i = put_tlv41(f, p, 1);
-    p[i++] = own && f->obj_type ? f->obj_type : 0x0B;
+    /* 29h: an EC key pair on NIST P-256, as the part's attributes had it (docs/se050.md) */
+    p[i++] = own && f->obj_type ? f->obj_type : key_index(f, id) >= 0 ? 0x29 : 0x0B;
     if (f->type_no_42) return i;
     i += put_tlv(f, 0x42, p + i, 1);
     p[i++] = own && f->obj_transient ? f->obj_transient : 0x01;
@@ -511,6 +690,7 @@ static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_
     return i + 4;
   }
   if (is_unverified_read(c, len)) return unverified_read(f, c, len, p, sw);
+  if (unverified_key_kind(c, len)) return unverified_key(f, c, len, p, sw);
   *known = false;
   return 0;
 }

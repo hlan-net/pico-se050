@@ -15,7 +15,9 @@
  * Only the fields shown in angle brackets vary; CLA, INS, P1, P2 and the
  * lengths are constants in se050_apdu.c. CheckObjectExists has P2 27h:
  * under the same INS 04h, 28h is DeleteObject and 2Ah DeleteAll, and
- * neither may ever be sent.
+ * nothing in this file sends either. (DeleteObject is sent only by
+ * se050_delete_object of se050_unverified.h, built on request; DeleteAll
+ * by nothing.)
  *
  * The bytes, and where each comes from (two public implementations, and
  * what the chip answered), are in se050_apdu.c and in docs/se050.md. Nothing here creates, changes or deletes anything on the

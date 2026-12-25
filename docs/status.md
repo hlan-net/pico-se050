@@ -43,6 +43,16 @@ look for on a part is in `docs/se050.md`, "Unverified commands".
 | `se050_read_type` | no | unverified | | Unreleased | |
 | `se050_read_size` | no | unverified | | Unreleased | the sources disagree on the answer's length |
 | `se050_get_timestamp` | no | unverified | | Unreleased | |
+| `se050_p256_generate` | **yes**: creates a key pair | unverified | | Unreleased | |
+| `se050_p256_public_key` | no | unverified | | Unreleased | |
+| `se050_p256_sign` | uses a key | unverified | | Unreleased | not checked off the chip either: the model does no curve arithmetic |
+| `se050_p256_verify` | uses a key | unverified | | Unreleased | |
+| `se050_p256_ecdh` | uses a key | unverified | | Unreleased | |
+| `se050_delete_object` | **yes**: deletes an object | unverified | | Unreleased | |
+
+A sensible order on a part: the four that only read first; then
+generate, public key, sign, verify, ECDH and delete, with one identifier
+of your own, checking with `se050_check_object_exists` before and after.
 
 ## Platform SCP03
 

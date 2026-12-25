@@ -7,6 +7,11 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+A command is never sent twice by `_once`, and the channel opens only on
+a part that reports what was seen.
+
 ### Changed
 
 - `se050_t1_transceive_once` puts the command on the bus at most once:
@@ -23,6 +28,15 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
   `key_info` for a report; the "Ran on a part" issue form asks for it
   ([#12](https://github.com/hlan-net/pico-se050/issues/12)).
 
+- Two levels for what reaches the chip, verified (run on a part) and
+  unverified (tested against the model only). A new command may now join
+  the library unverified: declared in `src/se050_unverified.h` and
+  compiled only with `SE050_UNVERIFIED` (CMake `PICO_SE050_UNVERIFIED`,
+  default OFF). `docs/status.md` lists the level of every function;
+  `CONTRIBUTING.md` has the rules. No command is unverified yet, and
+  the default build is unchanged. DeleteObject is no longer ruled out
+  for an object the caller names; DeleteAll still is.
+
 ### Added
 
 - `trace_fail` in `struct se050_t1`: called with every write attempt the
@@ -35,6 +49,33 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
   applications): the at-most-once path, in the clear and through a
   Platform SCP03 channel, for the first command that changes the chip
   ([#11](https://github.com/hlan-net/pico-se050/issues/11)).
+
+### Known limitations
+
+- The changes of this version are tested against the model. The path a
+  part takes through them is the one of 0.2.0 (i parameter 00h, no block
+  asked for again), and they have not been run on a part again.
+- The SCP03 keys of `examples/pico_scp03` are the defaults NXP publishes
+  for the SE050E: a channel opened with them protects nothing. Changing a
+  chip's keys to your own (PUT KEY) is not in the library yet. Without
+  the channel the I2C bus must be trusted.
+- In the channel only answers with status word 9000 are authenticated;
+  an error status word comes in the clear and may have been put there by
+  someone on the bus.
+- What the chip does with a command whose MAC does not verify, and
+  whether it counts failed authentications, has not been tried on a part.
+- No commands that create, use or delete keys, and no commands longer
+  than one block (254 bytes). See [ROADMAP.md](ROADMAP.md).
+- The commands of `se050_apdu.h` only read, but `se050_t1_transceive`,
+  `_once` and `_at_most_once` are public and send whatever command they
+  are given. The library does not stop an application from sending one
+  that changes the chip.
+- The last answer stays in the driver's receive buffers after a call; it
+  is not zeroed.
+- `budget_ms` counts the waits between polls, not the time the bus
+  transfers themselves take, so a call can take longer than its budget.
+- Run on an SE050E2 (OM-SE050ARD-E) only; SCP03 once, with an RP2350.
+  `docs/se050.md` lists what has been seen on a part and what has not.
 
 ## [0.2.0] - 2026-12-20
 
@@ -134,6 +175,7 @@ The first release.
 - Run on an SE050E2 (OM-SE050ARD-E) only. `docs/se050.md` lists what has
   been seen on a part and what has not.
 
-[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/hlan-net/pico-se050/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/hlan-net/pico-se050/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/hlan-net/pico-se050/releases/tag/v0.1.0

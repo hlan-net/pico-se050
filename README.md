@@ -32,11 +32,13 @@ seen on a part and what has not.
 | `port/pico/i2c_bus_pico.h`, `.c` | The bus on an RP2040 or RP2350 with the Pico SDK: either controller, any pins, every transfer with a timeout. |
 | `test/fake_se050.h`, `.c` | The model of the chip. It also checks every block written to it against the list of blocks that may reach a real part. |
 | `docs/se050.md` | The chip, the protocol and every command, with the source of each byte. |
+| `docs/status.md` | Every function that reaches the chip, and whether it is verified (run on a part) or unverified (the model only). |
 
 Not here (yet): commands that create, use or delete keys, applet
 sessions, changing the SCP03 keys (PUT KEY), commands longer than one
-block (254 bytes). Commands that change the chip
-are kept out of this library on purpose until they have run on a part.
+block (254 bytes). New commands join unverified, tested against the
+model only and left out of the default build, until they have run on a
+part: see `docs/status.md` and `CONTRIBUTING.md`.
 
 **The I2C bus is not protected** unless a Platform SCP03 channel is open.
 Without it, anyone with access to the bus between the microcontroller and

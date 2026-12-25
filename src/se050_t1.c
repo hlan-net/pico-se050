@@ -428,12 +428,22 @@ static void begin(struct se050_t1 *t) {
   }
 }
 
+/* Zero n bytes at p through a volatile pointer, so that the writes stay
+ * even where the compiler can see that the memory is not read again (a
+ * caller's buffer on a stack frame about to end, with link-time
+ * optimisation). The same as se050_wipe of se050_aes.c, which a build
+ * without SCP03 does not have. */
+void se050_t1_wipe(void *p, size_t n) {
+  volatile uint8_t *v = p;
+
+  while (n--) *v++ = 0;
+}
+
 /* Every call that began ends here: nothing of the exchange stays in the
- * transport. t is the caller's and outlives the call, so the compiler
- * cannot drop these writes as it could for a buffer on the stack. */
+ * transport. */
 static int end(struct se050_t1 *t, int r) {
-  memset(t->rx, 0, sizeof(t->rx));
-  memset(t->last, 0, sizeof(t->last));
+  se050_t1_wipe(t->rx, sizeof(t->rx));
+  se050_t1_wipe(t->last, sizeof(t->last));
   t->rx_len = 0;
   t->last_len = 0;
   t->last_is_cmd = false;
@@ -701,8 +711,9 @@ int se050_t1_exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, ui
 
 /* The public calls send in the clear whatever they are given: refused
  * while a channel is attached, which they would go around. */
-static bool refused(struct se050_t1 *t) {
+static bool refused(struct se050_t1 *t, size_t *rsp_len) {
   if (!t || !t->scp03) return false;
+  if (rsp_len) *rsp_len = 0; /* as every other failure leaves it */
   t->outcome_unknown = false; /* nothing was sent */
   t->cause = SE050_T1_OK;
   return true;
@@ -710,12 +721,12 @@ static bool refused(struct se050_t1 *t) {
 
 int se050_t1_transceive(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
                         size_t *rsp_len) {
-  if (refused(t)) return SE050_T1_ERR_ARG;
+  if (refused(t, rsp_len)) return SE050_T1_ERR_ARG;
   return se050_t1_exchange(t, cmd, cmd_len, rsp, cap, rsp_len, false);
 }
 
 int se050_t1_transceive_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
                              size_t *rsp_len) {
-  if (refused(t)) return SE050_T1_ERR_ARG;
+  if (refused(t, rsp_len)) return SE050_T1_ERR_ARG;
   return se050_t1_exchange(t, cmd, cmd_len, rsp, cap, rsp_len, true);
 }

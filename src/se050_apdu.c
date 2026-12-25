@@ -204,14 +204,13 @@ void se050_set_buffer(struct se050_t1 *t, uint8_t *buf, size_t cap) {
 
 void se050_forget_answer(struct se050_t1 *t) {
   if (!t) return;
-  /* the buffer is the caller's and outlives this call: the write stays */
-  if (t->answer) memset(t->answer, 0, t->answer_cap);
+  if (t->answer) se050_t1_wipe(t->answer, t->answer_cap);
   t->answer_len = 0;
 }
 
 const uint8_t *se050_last_answer(const struct se050_t1 *t, size_t *len) {
-  *len = t->answer ? t->answer_len : 0;
-  return t->answer;
+  if (len) *len = t && t->answer ? t->answer_len : 0;
+  return t ? t->answer : NULL;
 }
 
 /* The end of every command of se050_apdu.h: the answer has been copied to

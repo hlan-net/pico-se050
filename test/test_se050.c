@@ -2129,7 +2129,11 @@ static void test_buffer(void) {
     check("no answer buffer given: SE050_T1_ERR_ARG and nothing is sent",
           se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_ERR_ARG && fake.writes == 0 &&
               fake.reads == 0);
-    check("... and se050_last_answer has nothing", (se050_last_answer(&t, &len), len == 0));
+    len = 9;
+    check("... and se050_last_answer has nothing: NULL and 0", se050_last_answer(&t, &len) == NULL && len == 0);
+    len = 9;
+    check("... as without a transport", se050_last_answer(NULL, &len) == NULL && len == 0);
+    se050_forget_answer(NULL);
     se050_set_buffer(&t, answer_buf, sizeof(answer_buf));
     check("with a buffer the same command works",
           se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK && len == 7);
@@ -2251,9 +2255,10 @@ static void test_channel(void) {
   start();
   r = scp_open();
   writes = fake.writes;
-  check("in an open channel se050_t1_transceive is refused: SE050_T1_ERR_ARG, nothing sent",
+  len = 9;
+  check("in an open channel se050_t1_transceive is refused: SE050_T1_ERR_ARG, nothing sent, no answer length",
         r == SE050_T1_OK && se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_ARG &&
-            fake.writes == writes && !t.outcome_unknown);
+            fake.writes == writes && !t.outcome_unknown && len == 0);
   check("... and se050_t1_transceive_once",
         se050_t1_transceive_once(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_ARG &&
             fake.writes == writes && !t.outcome_unknown && !t.once);

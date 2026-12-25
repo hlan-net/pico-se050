@@ -172,7 +172,8 @@ void se050_cmd_read_attributes(uint32_t id, uint8_t cmd[11]);
  * (without its status word; in a channel, decrypted), as it came, for a
  * report. It is in the caller's buffer, kept until the next command on t
  * or se050_forget_answer. After any other result the buffer has been
- * zeroed and *len is 0. */
+ * zeroed and *len is 0. NULL, and *len 0, without a transport or a
+ * buffer. */
 const uint8_t *se050_last_answer(const struct se050_t1 *t, size_t *len);
 
 /* Zero the answer buffer now, all of it. */

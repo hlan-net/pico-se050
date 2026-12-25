@@ -21,4 +21,7 @@
 int se050_t1_exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, uint8_t *rsp, size_t cap,
                       size_t *rsp_len, bool once);
 
+/* Zero n bytes at p so that the compiler cannot leave the writes out. */
+void se050_t1_wipe(void *p, size_t n);
+
 #endif

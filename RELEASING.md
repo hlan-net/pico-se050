@@ -36,8 +36,9 @@ A release is made from `main`, and only when:
 3. `CHANGELOG.md` has a section for the version, with the date the tag
    is pushed, saying what was added, changed and fixed, and the known
    limitations.
-4. Everything new that reaches a real chip has run on a part, as
-   `CONTRIBUTING.md` requires, and `docs/se050.md` says so. Say in the
+4. Everything new that reaches a real chip has either run on a part,
+   and `docs/se050.md` says so, or is unverified as `CONTRIBUTING.md`
+   describes: out of the default build and listed in `docs/status.md`. Say in the
    changelog which parts and boards the release was tried on.
 5. Open security findings are either fixed or listed under "Known
    limitations".

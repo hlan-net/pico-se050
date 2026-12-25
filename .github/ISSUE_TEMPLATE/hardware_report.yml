@@ -8,6 +8,7 @@ body:
         The tests run against a model written from the same sources as the code, so they cannot show
         that a chip agrees. Every run on a real part helps: `docs/se050.md` records what has been seen
         on which part. Reports that something worked are as welcome as failures.
+        `docs/status.md` lists what is still unverified: a run of one of those is what turns it verified.
   - type: input
     id: version
     attributes:

@@ -5,9 +5,14 @@ name: release
 # See RELEASING.md.
 #
 # A pull request that changes the version or this file, and a run started
-# by hand (workflow_dispatch), are rehearsals: they do everything except
-# create the release, and leave what would have been attached as the
-# artifact "release-X.Y.Z" of the run.
+# by hand (workflow_dispatch) without "tag", are rehearsals: they do
+# everything except create the release, and leave what would have been
+# attached as the artifact "release-X.Y.Z" of the run.
+#
+# A run started by hand on main with "tag" ticked is a release without a
+# computer: once the checks and tests have passed it creates the tag
+# vX.Y.Z itself, on the commit it tested, and then the draft. A tag made
+# with the workflow's token starts no second run.
 on:
   push:
     tags: ['v*.*.*']
@@ -16,6 +21,11 @@ on:
       - '.github/workflows/release.yml'
       - 'src/se050_version.h'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Create the tag vX.Y.Z on main and draft the release (leave off for a rehearsal)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +41,8 @@ jobs:
           fetch-depth: 0
       - id: v
         name: Tag, se050_version.h and CHANGELOG.md agree
+        env:
+          MAKE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag }}
         run: |
           part() {
             local name="$1"
@@ -52,6 +64,21 @@ jobs:
               exit 1
             fi
           fi
+          if [ "$MAKE_TAG" = true ]; then
+            # The tag is made later, by the draft job, on this commit.
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::run this on main: a release is made from main (this run is on $GITHUB_REF_NAME)"
+              exit 1
+            fi
+            # A tag that is there already is taken only if it names this
+            # commit: a second run after one that failed past the tag.
+            if there=$(git rev-parse -q --verify "refs/tags/v$version^{commit}"); then
+              if [ "$there" != "$GITHUB_SHA" ]; then
+                echo "::error::tag v$version exists already, on $there, not on this commit ($GITHUB_SHA)"
+                exit 1
+              fi
+            fi
+          fi
           # At the start of a line, as the package job reads it.
           if ! awk -v v="$version" 'index($0, "## [" v "] - ") == 1 { ok = 1; exit } END { exit !ok }' CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no section for $version"
@@ -70,6 +97,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      MAKE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -81,7 +109,7 @@ jobs:
           # Links to files of the repository are relative in CHANGELOG.md;
           # on the release's page they must name the commit.
           ref="$GITHUB_SHA"
-          if [ "$GITHUB_EVENT_NAME" = push ]; then ref="$GITHUB_REF_NAME"; fi
+          if [ "$GITHUB_EVENT_NAME" = push ] || [ "$MAKE_TAG" = true ]; then ref="v$VERSION"; fi
           awk -v v="$VERSION" '
             index($0, "## [" v "] - ") == 1 { on = 1; next }
             on && /^## \[/ { exit }
@@ -109,7 +137,7 @@ jobs:
           retention-days: 7
 
   draft:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag)
     needs: [check, package]
     runs-on: ubuntu-latest
     permissions:
@@ -122,9 +150,27 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ needs.check.outputs.version }}
+      - name: Tag the commit that was tested
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          # An annotated tag, as "git tag -a" in RELEASING.md makes. Left
+          # alone if a run before this one made it (the check job saw
+          # that it names this commit).
+          tag="v$VERSION"
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>ref.err; then
+            echo "tag $tag is there already"
+          elif grep -q "HTTP 404" ref.err; then
+            sha=$(gh api "repos/$GH_REPO/git/tags" -f tag="$tag" -f message="pico-se050 $VERSION" \
+              -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$sha" --jq .ref
+          else
+            cat ref.err
+            echo "::error::could not find out whether tag $tag exists"
+            exit 1
+          fi
       - name: Draft release
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="v$VERSION"
           # A second run for the same tag replaces the draft of the first.
           # A published release is never touched.
           if state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>view.err); then

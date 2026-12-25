@@ -37,6 +37,15 @@ The interface is tidied for the key commands to come; an application of
 
 ### Added
 
+- **Unverified** commands, the first under the two levels of
+  `CONTRIBUTING.md`: `se050_read_object` (a whole object),
+  `se050_read_unique_id`, `se050_read_type`, `se050_read_size` and
+  `se050_get_timestamp`, in `src/se050_unverified.h`. All only read.
+  They are tested against the model and **have not run on a part**; they
+  are built only with `SE050_UNVERIFIED` (CMake
+  `PICO_SE050_UNVERIFIED=ON`, default OFF), and the default build is as
+  before. `docs/status.md` lists them, and `docs/se050.md`, "Unverified
+  commands", what to look for on a part.
 - `now_ms` in `struct i2c_bus`: an optional millisecond clock. A bus
   filled field by field with the rest zeroed needs no change. `port/pico`
   sets it (time since boot), and `port/linux` (CLOCK_MONOTONIC).

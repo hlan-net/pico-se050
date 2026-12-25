@@ -274,6 +274,11 @@ static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size
   return send(t, cmd, cmd_len, false, data_len, sw);
 }
 
+/* The same, for se050_unverified.c (se050_apdu_internal.h). */
+int se050_exchange_read(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw) {
+  return send(t, cmd, cmd_len, false, data_len, sw);
+}
+
 /* A command that changes the chip (CONTRIBUTING.md, "Commands that change
  * the chip"): at most once, in the clear or in the channel. None of the
  * commands here uses it yet. The answer stays in the buffer for the caller,
@@ -306,6 +311,10 @@ static int tlv_next(const uint8_t *buf, size_t len, size_t *pos, uint8_t tag, co
   *val_len = n;
   *pos = i + n;
   return SE050_T1_OK;
+}
+
+int se050_tlv_next(const uint8_t *buf, size_t len, size_t *pos, uint8_t tag, const uint8_t **val, size_t *val_len) {
+  return tlv_next(buf, len, pos, tag, val, val_len);
 }
 
 /* The first TLV of buf must have this tag; whatever follows it is not looked at. */

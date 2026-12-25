@@ -39,6 +39,8 @@ void fake_se050_init(struct fake_se050 *f) {
     f->scp_mac[k] = (uint8_t) (0x50 + k);
   }
   f->scp_kvn = 0x0B;
+  for (int k = 0; k < 18; k++) f->unique_id[k] = (uint8_t) (0xC0 + k); /* made up */
+  for (int k = 0; k < 12; k++) f->timestamp[k] = (uint8_t) (0x70 + k);  /* made up */
   for (int k = 0; k < 8; k++) f->scp_card_challenge[k] = (uint8_t) (0xA1 + k);
 }
 
@@ -125,6 +127,23 @@ static bool is_read_only(const uint8_t *c, size_t n) {
   if (n == 8) return !memcmp(c, memory, 7) && c[7] >= 0x01 && c[7] <= 0x03;
   if (n == 16) return !memcmp(c, list_head, 9) && !memcmp(c + 11, list_tail, 5);
   if (n == 11) return !memcmp(c, exists, 7) || !memcmp(c, attributes, 7);
+  return false;
+}
+
+/* The unverified read commands (se050_unverified.h), byte by byte, written
+ * here again from the same sources (docs/se050.md, "Unverified commands"):
+ * ReadObject of a whole object (80 02 00 00, extended Lc and Le, no offset
+ * and no length), ReadType (P2 26h), ReadSize (P2 07h) and GetTimestamp
+ * (80 04 00 3D 00). Only the identifier may vary. */
+static const uint8_t unv_object_head[9] = {0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x06, 0x41, 0x04};
+static const uint8_t unv_type[7] = {0x80, 0x02, 0x00, 0x26, 0x06, 0x41, 0x04};
+static const uint8_t unv_size[7] = {0x80, 0x02, 0x00, 0x07, 0x06, 0x41, 0x04};
+static const uint8_t unv_time[5] = {0x80, 0x04, 0x00, 0x3D, 0x00};
+
+static bool is_unverified_read(const uint8_t *c, size_t n) {
+  if (n == 5) return !memcmp(c, unv_time, 5);
+  if (n == 11) return !memcmp(c, unv_type, 7) || !memcmp(c, unv_size, 7);
+  if (n == 15) return !memcmp(c, unv_object_head, 9) && c[13] == 0x00 && c[14] == 0x00;
   return false;
 }
 
@@ -258,6 +277,7 @@ static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n,
     return scp_unwrap(f, b, n, plain, &pn, mcv, counter) && apdu_allowed(f, plain, pn, true);
   }
   if (is_read_only(b, n)) return true;
+  if (f->unverified && is_unverified_read(b, n)) return true;
   return f->ext_allowed && f->ext_allowed(f->ext_ctx, b, n);
 }
 
@@ -348,6 +368,71 @@ static size_t put_tlv(const struct fake_se050 *f, uint8_t tag, uint8_t *p, size_
   return i;
 }
 
+/* The answers to the unverified read commands. For an object that is not
+ * there: 6985, and for ReadObject of one that has no contents in this
+ * model: 6986; both are this model's choices, the sources do not say. */
+static size_t unverified_read(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
+  size_t i = 0, n;
+  uint32_t id;
+  bool own;
+
+  if (len == 5) {
+    f->time_cmds++;
+    n = f->timestamp_len ? f->timestamp_len : sizeof(f->timestamp);
+    i = put_tlv41(f, p, n);
+    memset(p + i, 0, n);
+    memcpy(p + i, f->timestamp, n < sizeof(f->timestamp) ? n : sizeof(f->timestamp));
+    return i + n;
+  }
+  id = id_at(c + (len == 15 ? 9 : 7));
+  own = f->obj_data && id == f->obj_id;
+  if (len == 15) f->object_cmds++;
+  else if (c[3] == 0x26) f->type_cmds++;
+  else f->size_cmds++;
+  if (f->sw_id_sw && id == f->sw_id) {
+    *sw = f->sw_id_sw;
+    return 0;
+  }
+  if (!holds(f, id)) {
+    *sw = 0x6985;
+    return 0;
+  }
+  if (len == 15) { /* ReadObject */
+    const uint8_t *d = f->unique_id;
+
+    n = f->unique_id_len ? f->unique_id_len : sizeof(f->unique_id);
+    if (own) {
+      d = f->obj_data;
+      n = f->obj_len;
+    } else if (id != 0x7FFF0206) {
+      *sw = 0x6986;
+      return 0;
+    }
+    i = put_tlv41(f, p, n);
+    memset(p + i, 0, n);
+    memcpy(p + i, d, own || n < sizeof(f->unique_id) ? n : sizeof(f->unique_id));
+    return i + n;
+  }
+  if (c[3] == 0x26) { /* ReadType */
+    i = put_tlv41(f, p, 1);
+    p[i++] = own && f->obj_type ? f->obj_type : 0x0B;
+    if (f->type_no_42) return i;
+    i += put_tlv(f, 0x42, p + i, 1);
+    p[i++] = own && f->obj_transient ? f->obj_transient : 0x01;
+    return i;
+  }
+  /* ReadSize */
+  {
+    uint64_t size = own ? f->obj_len : id == 0x7FFF0206 ? sizeof(f->unique_id) : 0;
+    size_t k;
+
+    n = f->size_len ? f->size_len : 2;
+    i = put_tlv41(f, p, n);
+    for (k = 0; k < n; k++) p[i++] = n - 1 - k < 8 ? (uint8_t) (size >> (8 * (n - 1 - k))) : 0;
+    return i;
+  }
+}
+
 /* The answers to the five commands that look at objects. 0 if c is none
  * of them; otherwise the length of the answer's data in p, and *sw. */
 static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw, bool *known) {
@@ -425,6 +510,7 @@ static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_
     memcpy(p + i, ((const uint8_t[]){0, 0, 0, 1}), 4);
     return i + 4;
   }
+  if (is_unverified_read(c, len)) return unverified_read(f, c, len, p, sw);
   *known = false;
   return 0;
 }

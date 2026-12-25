@@ -40,6 +40,14 @@ if(PICO_SE050_SCP03)
 else()
   target_compile_definitions(pico_se050 PUBLIC SE050_NO_SCP03)
 endif()
+# The unverified commands (se050_unverified.h): written from the sources
+# and tested against the model, but not run on a part. See docs/status.md.
+option(PICO_SE050_UNVERIFIED "Build pico-se050 with the commands that have not run on a part" OFF)
+if(PICO_SE050_UNVERIFIED)
+  target_sources(pico_se050 PRIVATE src/se050_unverified.c)
+  target_compile_definitions(pico_se050 PUBLIC SE050_UNVERIFIED)
+  message(STATUS "pico-se050: with UNVERIFIED commands (docs/status.md)")
+endif()
 target_compile_options(pico_se050 PRIVATE -Wall -Wextra)
 
 if(COMMAND pico_add_extra_outputs)

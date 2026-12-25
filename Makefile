@@ -7,13 +7,16 @@ CFLAGS  += -std=c11 -Wall -Wextra -Werror -Isrc -Itest
 SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 
 LIB_SRC  = src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c
+# The unverified commands (se050_unverified.h) are tested against the
+# model like the rest; an application gets them only by asking.
+UNV_SRC  = src/se050_unverified.c
 TEST_SRC = test/test_se050.c test/fake_se050.c
 
 BUILD   ?= build
 
-.PHONY: test test-plain test-sanitize test-no-scp03 linux test-linux clean
+.PHONY: test test-plain test-sanitize test-no-scp03 test-default linux test-linux clean
 
-test: test-plain test-sanitize test-no-scp03
+test: test-plain test-sanitize test-no-scp03 test-default
 
 test-plain: $(BUILD)/test_se050
 	$(BUILD)/test_se050 > $(BUILD)/test_se050.log || { cat $(BUILD)/test_se050.log; exit 1; }
@@ -23,11 +26,11 @@ test-sanitize: $(BUILD)/test_se050_san
 	$(BUILD)/test_se050_san > $(BUILD)/test_se050_san.log || { cat $(BUILD)/test_se050_san.log; exit 1; }
 	@tail -n 1 $(BUILD)/test_se050_san.log
 
-$(BUILD)/test_se050: $(LIB_SRC) $(TEST_SRC) src/*.h test/*.h | $(BUILD)
-	$(CC) $(CFLAGS) -o $@ $(TEST_SRC) $(LIB_SRC)
+$(BUILD)/test_se050: $(LIB_SRC) $(UNV_SRC) $(TEST_SRC) src/*.h test/*.h | $(BUILD)
+	$(CC) $(CFLAGS) -DSE050_UNVERIFIED -o $@ $(TEST_SRC) $(LIB_SRC) $(UNV_SRC)
 
-$(BUILD)/test_se050_san: $(LIB_SRC) $(TEST_SRC) src/*.h test/*.h | $(BUILD)
-	$(CC) $(CFLAGS) $(SAN) -o $@ $(TEST_SRC) $(LIB_SRC)
+$(BUILD)/test_se050_san: $(LIB_SRC) $(UNV_SRC) $(TEST_SRC) src/*.h test/*.h | $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) -DSE050_UNVERIFIED -o $@ $(TEST_SRC) $(LIB_SRC) $(UNV_SRC)
 
 # The commands without Platform SCP03 (SE050_NO_SCP03): they must build and
 # link with neither se050_scp03.c nor se050_aes.c.
@@ -71,6 +74,15 @@ $(BUILD)/test_linux: test/test_linux.c $(LINUX_FAKE) $(LINUX_SRC) $(LIB_SRC) src
 $(BUILD)/se050_info_model: examples/linux_info/main.c $(LINUX_FAKE) $(LINUX_SRC) $(LIB_SRC) src/*.h test/*.h port/linux/*.h | $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) -Iport/linux -DSE050_NO_SCP03 -DFAKE_I2CDEV_STANDALONE $(WRAP) -o $@ \
 	  examples/linux_info/main.c $(LINUX_FAKE) $(LINUX_SRC) src/se050_t1.c src/se050_apdu.c
+
+# The default build holds no unverified command: se050_unverified.c
+# compiles to nothing without SE050_UNVERIFIED, and defines no se050_
+# symbol; and the header refuses to be included.
+test-default: | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $(BUILD)/unverified_off.o src/se050_unverified.c
+	@if nm $(BUILD)/unverified_off.o | grep -q se050_; then echo "se050_unverified.c defines symbols without SE050_UNVERIFIED"; exit 1; fi
+	@if echo '#include "se050_unverified.h"' | $(CC) $(CFLAGS) -fsyntax-only -x c - 2>/dev/null; then echo "se050_unverified.h compiles without SE050_UNVERIFIED"; exit 1; fi
+	@echo "default build: no unverified command"
 
 $(BUILD):
 	mkdir -p $@

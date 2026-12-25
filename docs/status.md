@@ -31,6 +31,19 @@ as welcome as a first one: use the "Ran on a part" issue form.
 | `se050_check_object_exists` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
 | `se050_read_attributes` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same; only attributes without policy bytes seen |
 
+## Unverified commands
+
+In `src/se050_unverified.h`, built only with `SE050_UNVERIFIED`. What to
+look for on a part is in `docs/se050.md`, "Unverified commands".
+
+| Function | Changes the chip | Level | Part, applet | Since | Seen |
+|---|---|---|---|---|---|
+| `se050_read_object` | no | unverified | | Unreleased | |
+| `se050_read_unique_id` | no | unverified | | Unreleased | |
+| `se050_read_type` | no | unverified | | Unreleased | |
+| `se050_read_size` | no | unverified | | Unreleased | the sources disagree on the answer's length |
+| `se050_get_timestamp` | no | unverified | | Unreleased | |
+
 ## Platform SCP03
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |

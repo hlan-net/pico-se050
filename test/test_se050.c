@@ -4,7 +4,7 @@
  * (se050_apdu.c), against a model of the chip's end of the protocol
  * (fake_se050.c). Run on the development machine with "make test", or:
  *
- *   cc -Wall -Wextra -O2 -Isrc -o /tmp/test_se050 test/test_se050.c test/fake_se050.c src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c && /tmp/test_se050
+ *   cc -Wall -Wextra -O2 -Isrc -DSE050_UNVERIFIED -o /tmp/test_se050 test/test_se050.c test/fake_se050.c src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c src/se050_unverified.c && /tmp/test_se050
  *
  * The model is written from the same sources as the transport: these tests
  * show that the transport does what it intends, not that the chip agrees.
@@ -17,6 +17,7 @@
 #include "se050_apdu_internal.h"
 #include "se050_scp03.h"
 #include "se050_t1.h"
+#include "se050_unverified.h"
 #include "fake_se050.h"
 
 static int failures, checks;
@@ -2276,6 +2277,188 @@ static void test_channel(void) {
             se050_t1_transceive_once(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_OK && len == 11);
 }
 
+
+/* ---- the unverified commands (se050_unverified.h) ---------------------- */
+
+/* start(), with the unverified commands on the model's list of what may
+ * be sent, and one object with contents. */
+static uint8_t unv_content[600];
+
+static void start_unverified(void) {
+  size_t i;
+
+  start();
+  for (i = 0; i < sizeof(unv_content); i++) unv_content[i] = (uint8_t) (i * 7 + 3);
+  fake.unverified = true;
+  fake.ids[fake.nids++] = 0x10203040;
+  fake.obj_id = 0x10203040;
+  fake.obj_data = unv_content;
+  fake.obj_len = 40;
+}
+
+static void test_unverified(void) {
+  static const uint8_t object[15] = {0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x06, 0x41,
+                                     0x04, 0x7F, 0xFF, 0x02, 0x06, 0x00, 0x00};
+  static const uint8_t type[11] = {0x80, 0x02, 0x00, 0x26, 0x06, 0x41, 0x04, 0x10, 0x20, 0x30, 0x40};
+  static const uint8_t size[11] = {0x80, 0x02, 0x00, 0x07, 0x06, 0x41, 0x04, 0x10, 0x20, 0x30, 0x40};
+  static const uint8_t time[5] = {0x80, 0x04, 0x00, 0x3D, 0x00};
+  uint8_t cmd[15], data[700], uid[SE050_UNIQUE_ID_LEN], ts[SE050_TIMESTAMP_LEN], ty, tr;
+  uint64_t sz;
+  uint16_t sw;
+  size_t n, i;
+  int ok, r;
+
+  /* the bytes */
+  se050_cmd_read_object(SE050_ID_UNIQUE_ID, cmd);
+  check("unverified: ReadObject 7FFF0206 is exactly 80 02 00 00 00 00 06 41 04 7F FF 02 06 00 00", !memcmp(cmd, object, 15));
+  se050_cmd_read_type(0x10203040, cmd);
+  check("unverified: ReadType 10203040 is exactly 80 02 00 26 06 41 04 10 20 30 40", !memcmp(cmd, type, 11));
+  se050_cmd_read_size(0x10203040, cmd);
+  check("unverified: ReadSize 10203040 is exactly 80 02 00 07 06 41 04 10 20 30 40", !memcmp(cmd, size, 11));
+  check("unverified: GetTimestamp is exactly 80 04 00 3D 00", !memcmp(se050_cmd_get_timestamp, time, 5));
+  for (ok = 1, i = 0; i < 100000; i++) {
+    uint32_t id = i < 4 ? (uint32_t[]){0, 0x28282828, 0x2A2A2A2A, 0xFFFFFFFF}[i] : next_id();
+    uint8_t a[15], b[11], c[11];
+
+    se050_cmd_read_object(id, a);
+    se050_cmd_read_type(id, b);
+    se050_cmd_read_size(id, c);
+    ok &= !memcmp(a, object, 9) && a[13] == 0 && a[14] == 0 && !memcmp(b, type, 7) && !memcmp(c, size, 7);
+    ok &= a[9] == (uint8_t) (id >> 24) && a[10] == (uint8_t) (id >> 16) && a[11] == (uint8_t) (id >> 8) && a[12] == (uint8_t) id;
+    ok &= !memcmp(a + 9, b + 7, 4) && !memcmp(a + 9, c + 7, 4);
+    ok &= a[1] == 0x02 && b[1] == 0x02 && c[1] == 0x02; /* INS READ: never WRITE (01h) or CRYPTO (03h) */
+  }
+  check("unverified: for 100000 identifiers only the identifier changes, and INS stays READ", ok);
+
+  /* the model lets them through only when the test says so */
+  start();
+  r = se050_read_type(&t, 0x7FFF0201, &ty, &tr, &sw);
+  check("unverified: without the model's `unverified`, a command counts as one that may not reach the chip",
+        r == SE050_T1_OK && fake.forbidden == 1);
+  fake.forbidden = 0; /* counted on purpose */
+
+  /* ReadObject */
+  start_unverified();
+  r = se050_read_object(&t, 0x10203040, data, sizeof(data), &n, &sw);
+  check("unverified: ReadObject gives the 40 bytes of the object", r == SE050_T1_OK && sw == 0x9000 && n == 40 && !memcmp(data, unv_content, 40));
+  check("... with the command's bytes on the bus", fake.last_apdu_len == 15 && !memcmp(fake.last_apdu, object, 9) &&
+                                                    !memcmp(fake.last_apdu + 9, "\x10\x20\x30\x40\x00\x00", 6));
+  check("... and the answer buffer zeroed afterwards", all_zero(answer_buf, sizeof(answer_buf)));
+  fake.long_tlv = true;
+  r = se050_read_object(&t, 0x10203040, data, sizeof(data), &n, &sw);
+  check("unverified: ReadObject takes the length written as 82h and two bytes", r == SE050_T1_OK && n == 40 && !memcmp(data, unv_content, 40));
+  fake.long_tlv = false;
+  fake.obj_len = 600;
+  r = se050_read_object(&t, 0x10203040, data, sizeof(data), &n, &sw);
+  check("unverified: ReadObject of 600 bytes, an answer chained over three blocks", r == SE050_T1_OK && n == 600 && !memcmp(data, unv_content, 600));
+  r = se050_read_object(&t, 0x10203040, data, 599, &n, &sw);
+  check("unverified: ReadObject into too little room is an overflow, nothing copied", r == SE050_T1_ERR_OVERFLOW && n == 0);
+  r = se050_read_object(&t, 0x55555555, data, sizeof(data), &n, &sw);
+  check("unverified: ReadObject of an object that is not there: the chip's status word", r == SE050_ERR_SW && sw == 0x6985 && n == 0);
+  check("... five commands taken by the model, none forbidden", fake.object_cmds == 5 && fake.forbidden == 0);
+  {
+    static const uint8_t extra[] = {0x41, 0x02, 0xAA, 0xBB, 0x42, 0x01, 0x00, 0x90, 0x00};
+
+    fake.raw_answer = extra;
+    fake.raw_answer_len = sizeof(extra);
+    r = se050_read_object(&t, 0x10203040, data, sizeof(data), &n, &sw);
+    check("unverified: ReadObject refuses an answer with more than tag 41h", r == SE050_ERR_FORMAT && n == 0);
+  }
+
+  /* the unique identifier */
+  start_unverified();
+  memset(uid, 0, sizeof(uid));
+  r = se050_read_unique_id(&t, uid, &sw);
+  check("unverified: the unique identifier is the 18 bytes of object 7FFF0206", r == SE050_T1_OK && !memcmp(uid, fake.unique_id, 18));
+  check("... read with ReadObject 7FFF0206", fake.last_apdu_len == 15 && !memcmp(fake.last_apdu, object, 15));
+  fake.unique_id_len = 17;
+  r = se050_read_unique_id(&t, uid, &sw);
+  check("unverified: a unique identifier of another length is refused", r == SE050_ERR_FORMAT);
+
+  /* ReadType */
+  start_unverified();
+  fake.obj_type = 0x29;
+  fake.obj_transient = SE050_TRANSIENT;
+  r = se050_read_type(&t, 0x10203040, &ty, &tr, &sw);
+  check("unverified: ReadType gives the type and the transient indicator", r == SE050_T1_OK && ty == 0x29 && tr == SE050_TRANSIENT);
+  check("... with the command's bytes on the bus", fake.last_apdu_len == 11 && !memcmp(fake.last_apdu, type, 11));
+  fake.long_tlv = true;
+  r = se050_read_type(&t, 0x7FFF0201, &ty, &tr, &sw);
+  check("unverified: ReadType with lengths as 82h and two bytes", r == SE050_T1_OK && ty == 0x0B && tr == SE050_PERSISTENT);
+  fake.long_tlv = false;
+  fake.type_no_42 = true;
+  r = se050_read_type(&t, 0x10203040, &ty, &tr, &sw);
+  check("unverified: ReadType without tag 42h is refused", r == SE050_ERR_FORMAT && tr == 0);
+  fake.type_no_42 = false;
+  fake.sw_id = 0x10203040;
+  fake.sw_id_sw = 0x6986;
+  r = se050_read_type(&t, 0x10203040, &ty, &tr, &sw);
+  check("unverified: ReadType refused by the chip: its status word", r == SE050_ERR_SW && sw == 0x6986 && ty == 0 && tr == 0);
+
+  /* ReadSize: the sources disagree on the length of the answer */
+  start_unverified();
+  fake.obj_len = 600;
+  r = se050_read_size(&t, 0x10203040, &sz, &sw);
+  check("unverified: ReadSize answered in two bytes, as [P&T] reads it", r == SE050_T1_OK && sz == 600);
+  check("... with the command's bytes on the bus", fake.last_apdu_len == 11 && !memcmp(fake.last_apdu, size, 11));
+  fake.size_len = 8;
+  r = se050_read_size(&t, 0x10203040, &sz, &sw);
+  check("unverified: ReadSize answered in eight bytes, as [NK] reads it", r == SE050_T1_OK && sz == 600);
+  fake.size_len = 4;
+  r = se050_read_size(&t, 0x10203040, &sz, &sw);
+  check("unverified: ReadSize answered in four bytes", r == SE050_T1_OK && sz == 600);
+  fake.size_len = 3;
+  r = se050_read_size(&t, 0x10203040, &sz, &sw);
+  check("unverified: ReadSize answered in three bytes is refused", r == SE050_ERR_FORMAT && sz == 0);
+
+  /* GetTimestamp */
+  start_unverified();
+  memset(ts, 0, sizeof(ts));
+  r = se050_get_timestamp(&t, ts, &sw);
+  check("unverified: GetTimestamp gives the 12 bytes", r == SE050_T1_OK && sw == 0x9000 && !memcmp(ts, fake.timestamp, 12));
+  check("... with the command's bytes on the bus", fake.last_apdu_len == 5 && !memcmp(fake.last_apdu, time, 5) && fake.time_cmds == 1);
+  fake.timestamp_len = 11;
+  r = se050_get_timestamp(&t, ts, &sw);
+  check("unverified: a timestamp of 11 bytes is refused", r == SE050_ERR_FORMAT);
+
+  /* no answer buffer: nothing is sent */
+  start_unverified();
+  se050_set_buffer(&t, NULL, 0);
+  r = se050_get_timestamp(&t, ts, &sw);
+  check("unverified: without an answer buffer nothing is sent", r == SE050_T1_ERR_ARG && fake.apdus == 0);
+
+  /* through a Platform SCP03 channel */
+  start_unverified();
+  fake.obj_len = 600;
+  fake.obj_type = 0x29;
+  check("unverified: a channel opens", scp_open() == SE050_T1_OK);
+  r = se050_get_timestamp(&t, ts, &sw);
+  check("unverified: GetTimestamp through the channel", r == SE050_T1_OK && !memcmp(ts, fake.timestamp, 12) &&
+                                                         fake.scp_plain_len == 5 && !memcmp(fake.scp_plain, time, 5));
+  r = se050_read_type(&t, 0x10203040, &ty, &tr, &sw);
+  check("unverified: ReadType through the channel", r == SE050_T1_OK && ty == 0x29 && tr == SE050_PERSISTENT &&
+                                                     fake.scp_plain_len == 11 && !memcmp(fake.scp_plain, type, 11));
+  r = se050_read_size(&t, 0x10203040, &sz, &sw);
+  check("unverified: ReadSize through the channel", r == SE050_T1_OK && sz == 600 && fake.scp_plain_len == 11 &&
+                                                     !memcmp(fake.scp_plain, size, 11));
+  r = se050_read_unique_id(&t, uid, &sw);
+  check("unverified: the unique identifier through the channel", r == SE050_T1_OK && !memcmp(uid, fake.unique_id, 18) &&
+                                                                  fake.scp_plain_len == 15 && !memcmp(fake.scp_plain, object, 15));
+  r = se050_read_object(&t, 0x10203040, data, sizeof(data), &n, &sw);
+  check("unverified: ReadObject of 600 bytes through the channel", r == SE050_T1_OK && n == 600 && !memcmp(data, unv_content, 600));
+  check("... five commands in the channel, each MAC good, the channel still open, nothing forbidden",
+        fake.scp_wrapped == 5 && fake.scp_mac_fails == 0 && scp.open && fake.forbidden == 0);
+  check("... and the answer buffer zeroed afterwards", all_zero(answer_buf, sizeof(answer_buf)));
+  r = se050_read_object(&t, 0x55555555, data, sizeof(data), &n, &sw);
+  check("unverified: an error status word in the channel leaves it open", r == SE050_ERR_SW && sw == 0x6985 && scp.open);
+  fake.scp_bad_rmac = 1;
+  r = se050_get_timestamp(&t, ts, &sw);
+  check("unverified: an answer whose MAC does not verify closes the channel", r == SE050_ERR_SCP03_MAC && !scp.open);
+  r = se050_read_size(&t, 0x10203040, &sz, &sw);
+  check("... and nothing more is sent", r == SE050_ERR_SCP03_CLOSED);
+  se050_scp03_close(&t, &scp);
+}
+
 int main(void) {
   test_crc();
   test_init();
@@ -2292,6 +2475,7 @@ int main(void) {
   test_buffer();
   test_clock();
   test_channel();
+  test_unverified();
   reinit();
   if (forbidden_total) printf("     the last block that was not allowed had PCB %02x\n", forbidden_last);
   check("in all of the tests, no block outside the allowed list was written to the chip", forbidden_total == 0);

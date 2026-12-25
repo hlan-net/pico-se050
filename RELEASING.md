@@ -72,7 +72,7 @@ A release is made from `main`, and only when:
    (`.github/workflows/release.yml`). It checks that the tag matches the
    version in `src/se050_version.h`, is on `main` and has a section in
    `CHANGELOG.md`, runs the jobs of CI (the tests, the fuzzer, the
-   `pico_info` and `pico_scp03` examples for `pico` and `pico2`), and creates a **draft**
+   `pico_info`, `pico_scp03` and `pico_verify` examples for `pico` and `pico2`), and creates a **draft**
    GitHub release with the changelog section as its notes. It attaches a
    source archive and the examples' `.uf2` files, with a `SHA256SUMS`
    file.

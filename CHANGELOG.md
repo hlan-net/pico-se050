@@ -58,6 +58,13 @@ The interface is tidied for the key commands to come; an application of
   nothing for the applet's or NXP's objects. The model's signatures and
   secrets are made up, so the tests check bytes and rules, not
   cryptography.
+- `examples/pico_verify`: runs the unverified commands on a part and
+  prints a report for the "Ran on a part" issue form. It only reads by
+  default; built with `-DVERIFY_KEYS=ON` it generates a key pair as
+  object `7B5E0500`, uses it and deletes it again, touching nothing if
+  that object exists. The release's files include both images
+  (`pico_se050_verify`, `pico_se050_verify_keys`). Its run is tested
+  against the model (`make test-verify`).
 - `now_ms` in `struct i2c_bus`: an optional millisecond clock. A bus
   filled field by field with the rest zeroed needs no change. `port/pico`
   sets it (time since boot), and `port/linux` (CLOCK_MONOTONIC).

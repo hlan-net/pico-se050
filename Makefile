@@ -14,9 +14,9 @@ TEST_SRC = test/test_se050.c test/fake_se050.c
 
 BUILD   ?= build
 
-.PHONY: test test-plain test-sanitize test-no-scp03 test-default linux test-linux clean
+.PHONY: test test-plain test-sanitize test-no-scp03 test-default test-verify linux test-linux clean
 
-test: test-plain test-sanitize test-no-scp03 test-default
+test: test-plain test-sanitize test-no-scp03 test-default test-verify
 
 test-plain: $(BUILD)/test_se050
 	$(BUILD)/test_se050 > $(BUILD)/test_se050.log || { cat $(BUILD)/test_se050.log; exit 1; }
@@ -83,6 +83,13 @@ test-default: | $(BUILD)
 	@if nm $(BUILD)/unverified_off.o | grep -q se050_; then echo "se050_unverified.c defines symbols without SE050_UNVERIFIED"; exit 1; fi
 	@if echo '#include "se050_unverified.h"' | $(CC) $(CFLAGS) -fsyntax-only -x c - 2>/dev/null; then echo "se050_unverified.h compiles without SE050_UNVERIFIED"; exit 1; fi
 	@echo "default build: no unverified command"
+
+# The run of examples/pico_verify, against the model, with sanitizers.
+test-verify: | $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) -DSE050_UNVERIFIED -Iexamples/pico_verify -o $(BUILD)/test_verify test/test_verify.c \
+	  examples/pico_verify/verify_run.c test/fake_se050.c $(LIB_SRC) $(UNV_SRC)
+	$(BUILD)/test_verify > $(BUILD)/test_verify.log || { cat $(BUILD)/test_verify.log; exit 1; }
+	@tail -n 1 $(BUILD)/test_verify.log
 
 $(BUILD):
 	mkdir -p $@

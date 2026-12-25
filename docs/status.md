@@ -82,8 +82,13 @@ leave them out.
 
 ## Working through the list
 
-To verify a row: build the function into an image for your part, run it,
-and open a "Ran on a part" issue with the output. A pull request then
+To verify a row: run it on your part and open a "Ran on a part" issue
+with the output. `examples/pico_verify` does that for the unverified
+commands on a Pico and prints the report to paste: the commands that
+only read by default, and the key commands when built with
+`-DVERIFY_KEYS=ON` (that image generates a key pair, uses it and deletes
+it again; read the top of its `main.c` first). The release's files
+include both images, `pico_se050_verify` and `pico_se050_verify_keys`. A pull request then
 records what the chip answered in `docs/se050.md`, changes the row here
 to verified with the part, applet version and date, and, once every
 function of a group is verified, moves its declarations from

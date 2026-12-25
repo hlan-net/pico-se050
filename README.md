@@ -34,6 +34,7 @@ seen on a part and what has not.
 | `port/pico/i2c_bus_pico.h`, `.c` | The bus on an RP2040 or RP2350 with the Pico SDK: either controller, any pins, every transfer with a timeout. |
 | `port/linux/i2c_bus_linux.h`, `.c` | The bus on Linux, over the kernel's i2c-dev (`/dev/i2c-N`). Tested against the model; **not run on a part yet**. |
 | `examples/linux_info` | `se050_info`, a command-line program that runs the eight read-only commands once on a Linux I2C bus and prints the answers. |
+| `examples/pico_verify` | Runs the unverified commands on a part and prints a report for the "Ran on a part" issue form. Reads only by default; with `-DVERIFY_KEYS=ON` it generates, uses and deletes a key pair, which changes the chip. |
 | `test/fake_se050.h`, `.c` | The model of the chip. It also checks every block written to it against the list of blocks that may reach a real part. |
 | `docs/se050.md` | The chip, the protocol and every command, with the source of each byte. |
 | `docs/status.md` | Every function that reaches the chip, and whether it is verified (run on a part) or unverified (the model only). |

@@ -94,6 +94,15 @@ a part that reports what was seen.
   `key_info` for a report; the "Ran on a part" issue form asks for it
   ([#12](https://github.com/hlan-net/pico-se050/issues/12)).
 
+- Two levels for what reaches the chip, verified (run on a part) and
+  unverified (tested against the model only). A new command may now join
+  the library unverified: declared in `src/se050_unverified.h` and
+  compiled only with `SE050_UNVERIFIED` (CMake `PICO_SE050_UNVERIFIED`,
+  default OFF). `docs/status.md` lists the level of every function;
+  `CONTRIBUTING.md` has the rules. No command is unverified yet, and
+  the default build is unchanged. DeleteObject is no longer ruled out
+  for an object the caller names; DeleteAll still is.
+
 ### Added
 
 - `trace_fail` in `struct se050_t1`: called with every write attempt the

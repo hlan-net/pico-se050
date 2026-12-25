@@ -53,7 +53,8 @@ struct i2c_bus {
    * then only polls. */
   void (*delay_ms)(void *ctx, uint32_t ms);
   /* The time now, in milliseconds, from a clock that only runs forward
-   * (since boot, say); it may wrap around at 2^32. May be NULL. With it a
+   * (since boot, say) and does run while a transfer or delay is under
+   * way; it may wrap around at 2^32. May be NULL. With it a
    * driver that bounds its calls counts the time the transfers themselves
    * take; without it, only the delays it asked for. */
   uint32_t (*now_ms)(void *ctx);

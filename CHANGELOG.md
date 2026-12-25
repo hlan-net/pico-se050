@@ -47,6 +47,16 @@ The interface is tidied for the key commands to come; an application of
   the transport's entry for the library's own files, which must send
   while a channel is attached.
 
+- `port/linux`: the bus over Linux's i2c-dev (`/dev/i2c-N`), for a
+  Raspberry Pi or any other board Linux runs on; CMake target
+  `pico_se050_i2c_linux`. Nothing in `src/` changed for it. It sets `now_ms`
+  (CLOCK_MONOTONIC).
+- `examples/linux_info`: `se050_info`, which runs the eight read-only
+  commands once on a Linux I2C bus and prints the answers (`-t`: every
+  block). `make linux` builds it.
+- `make test-linux`: the port and `se050_info` against the model, with
+  their ioctl calls redirected to it (`test/fake_i2cdev.h`).
+
 ### Removed
 
 - **Breaking.** `se050_t1_transceive_at_most_once`: it was the same call
@@ -72,6 +82,9 @@ The interface is tidied for the key commands to come; an application of
 - The other limitations of 0.3.0 stand: published default keys, error
   status words not authenticated in the channel, no key commands, one
   part.
+- `port/linux` and `se050_info` are tested against the model only; they
+  have not been run on a part.
+
 
 ## [0.3.0] - 2026-12-24
 

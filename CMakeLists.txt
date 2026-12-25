@@ -6,6 +6,8 @@
 # pico_se050 is the driver: plain C, no vendor SDK, any toolchain.
 # pico_se050_i2c is the i2c_bus for the RP2040/RP2350, defined only when
 # the Pico SDK is in the build (pico_sdk_init() called before this file).
+# pico_se050_i2c_linux is the i2c_bus over Linux's i2c-dev (/dev/i2c-N),
+# defined only when the build is for Linux.
 cmake_minimum_required(VERSION 3.13)
 
 # The version is written in src/se050_version.h alone; read it from there,
@@ -45,4 +47,11 @@ if(COMMAND pico_add_extra_outputs)
   target_sources(pico_se050_i2c INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/port/pico/i2c_bus_pico.c)
   target_include_directories(pico_se050_i2c INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/port/pico)
   target_link_libraries(pico_se050_i2c INTERFACE pico_se050 hardware_i2c hardware_gpio pico_time)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_library(pico_se050_i2c_linux STATIC port/linux/i2c_bus_linux.c)
+  target_include_directories(pico_se050_i2c_linux PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/port/linux)
+  target_link_libraries(pico_se050_i2c_linux PUBLIC pico_se050)
+  target_compile_options(pico_se050_i2c_linux PRIVATE -Wall -Wextra)
 endif()

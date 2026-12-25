@@ -47,12 +47,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make test CC=${{ matrix.cc }}
+      # The Linux bus (port/linux) and its example, against the model.
+      - run: make test-linux CC=${{ matrix.cc }}
   cmake:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cmake -S . -B build-cmake && cmake --build build-cmake
       - run: cmake -S . -B build-cmake-no-scp03 -DPICO_SE050_SCP03=OFF && cmake --build build-cmake-no-scp03
+      - name: The Linux example, as its CMakeLists.txt says
+        run: |
+          cmake -S examples/linux_info -B build-linux && cmake --build build-linux
+          # No I2C adapter on the runner: it must refuse a device that is not one.
+          s=0; build-linux/se050_info /dev/null || s=$?
+          if [ "$s" != 2 ]; then echo "::error::se050_info /dev/null: exit status $s, expected 2"; exit 1; fi
   fuzz:
     runs-on: ubuntu-latest
     steps:

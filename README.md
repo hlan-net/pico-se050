@@ -5,7 +5,8 @@ I2C transport (UM11225) and the read-only commands of the IoT applet
 7.2. No heap, no vendor SDK, no RTOS: the application hands it an
 I2C bus as four function pointers, and it runs on any microcontroller.
 For the Raspberry Pi RP2040 and RP2350 that bus comes ready-made
-(`port/pico`), for the Pico SDK.
+(`port/pico`), for the Pico SDK, and for Linux over `/dev/i2c-N`
+(`port/linux`), for a Raspberry Pi or any other board Linux runs on.
 
 It comes with a model of the chip's end of the protocol
 (`test/fake_se050.c`) that runs on the development machine, with faults
@@ -30,6 +31,8 @@ seen on a part and what has not.
 | `src/se050_scp03.h`, `.c` | Platform SCP03: a channel to the chip that is encrypted and authenticated both ways, which the commands above then go through. Run once on an SE050E2. Optional: `PICO_SE050_SCP03=OFF` (CMake) or `SE050_NO_SCP03` leaves it out. |
 | `src/se050_aes.h`, `.c` | AES-128 and AES-CMAC for SCP03, without a lookup that depends on a secret. |
 | `port/pico/i2c_bus_pico.h`, `.c` | The bus on an RP2040 or RP2350 with the Pico SDK: either controller, any pins, every transfer with a timeout. |
+| `port/linux/i2c_bus_linux.h`, `.c` | The bus on Linux, over the kernel's i2c-dev (`/dev/i2c-N`). Tested against the model; **not run on a part yet**. |
+| `examples/linux_info` | `se050_info`, a command-line program that runs the eight read-only commands once on a Linux I2C bus and prints the answers. |
 | `test/fake_se050.h`, `.c` | The model of the chip. It also checks every block written to it against the list of blocks that may reach a real part. |
 | `docs/se050.md` | The chip, the protocol and every command, with the source of each byte. |
 | `docs/status.md` | Every function that reaches the chip, and whether it is verified (run on a part) or unverified (the model only). |
@@ -84,6 +87,28 @@ struct i2c_bus bus;
 i2c_bus_pico_init(&bus, &cfg);
 ```
 
+On Linux (a Raspberry Pi with the SE050 on its I2C pins, for example),
+link `pico_se050_i2c_linux` as well, or compile `port/linux/i2c_bus_linux.c`
+into your build:
+
+```c
+#include "i2c_bus_linux.h"
+
+struct i2c_bus_linux dev;
+struct i2c_bus bus;
+if (i2c_bus_linux_open(&bus, &dev, "/dev/i2c-1") != I2C_BUS_OK) { /* errno says why */ }
+```
+
+`make linux` builds `build/se050_info`, which reads from a part with the
+eight commands, once, and changes nothing on it:
+
+    build/se050_info                      # /dev/i2c-1, address 0x48
+    build/se050_info -t /dev/i2c-1 0x48   # and print every block
+
+It needs the I2C interface switched on (`raspi-config` on Raspberry Pi
+OS) and access to the device (group `i2c`). It talks to the chip in the
+clear; see above for what that means.
+
 With another toolchain, link `pico_se050` alone and give it your own bus:
 
 (or compile the four files `src/*.c` into your build with `src/` on the
@@ -135,7 +160,7 @@ again after a failure. Those keys protect nothing (see above).
 
 Set `t.idle` to feed a watchdog during long waits. Every call is bounded by
 `t.budget_ms`: by the bus's clock, transfers included, if the bus has
-`now_ms` (the Pico port does), and otherwise counted in the delays between
+`now_ms` (the Pico and Linux ports do), and otherwise counted in the delays between
 polls only, so that the transfers' own time comes on top.
 
 The library keeps no state of its own: everything is in `struct se050_t1`
@@ -151,6 +176,12 @@ and `se050_t1_transceive_once` are refused, so nothing goes around it.
 
 builds and runs the tests twice, plainly and with
 `-fsanitize=address,undefined`. A C11 compiler is all it needs.
+
+    make test-linux
+
+on Linux tests `port/linux` and `se050_info` the same way: their calls to
+the kernel are redirected to the model (`test/fake_i2cdev.h`), so no I2C
+adapter is needed.
 
 Test names that carry an issue number (#73, #80, #82, #84) refer to issues
 of whoami-usb, the project the driver was taken out of, where the case was

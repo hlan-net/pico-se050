@@ -72,11 +72,10 @@ jobs:
             fi
             # A tag that is there already is taken only if it names this
             # commit: a second run after one that failed past the tag.
-            if there=$(git rev-parse -q --verify "refs/tags/v$version^{commit}"); then
-              if [ "$there" != "$GITHUB_SHA" ]; then
-                echo "::error::tag v$version exists already, on $there, not on this commit ($GITHUB_SHA)"
-                exit 1
-              fi
+            if there=$(git rev-parse -q --verify "refs/tags/v$version^{commit}") &&
+               [ "$there" != "$GITHUB_SHA" ]; then
+              echo "::error::tag v$version exists already, on $there, not on this commit ($GITHUB_SHA)"
+              exit 1
             fi
           fi
           # At the start of a line, as the package job reads it.

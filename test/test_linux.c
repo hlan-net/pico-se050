@@ -132,6 +132,7 @@ int main(void) {
         bus.read(bus.ctx, SE050_I2C_ADDR, buf, 0) == I2C_BUS_ERR && bus.write(bus.ctx, SE050_I2C_ADDR, big, 0) == I2C_BUS_ERR &&
             bus.read(bus.ctx, SE050_I2C_ADDR, buf, 0x10000) == I2C_BUS_ERR &&
             bus.write(bus.ctx, SE050_I2C_ADDR, big, 0x10000) == I2C_BUS_ERR && K.transfers == 0);
+  check("... and leaves EINVAL as the last error, not an older one", l.last_errno == EINVAL);
 
   /* ---- registers ----------------------------------------------------- */
   memset(buf, 0, sizeof(buf));
@@ -151,8 +152,13 @@ int main(void) {
         r == I2C_BUS_ERR && K.nmsgs == 1 && K.seen[0].addr == 0x20 && K.seen[0].flags == 0 && K.seen[0].len == 33 &&
             K.seen_buf[0][0] == 0x09 && K.seen_buf[0][1] == 0x55 && K.seen_buf[0][32] == 0x66);
   K.transfers = 0;
-  check("write_reg: more than 32 bytes is refused before the kernel",
-        bus.write_reg(bus.ctx, 0x20, 0x09, big, 33) == I2C_BUS_ERR && K.transfers == 0);
+  l.last_errno = 0;
+  check("write_reg: more than 32 bytes is refused before the kernel, as EINVAL",
+        bus.write_reg(bus.ctx, 0x20, 0x09, big, 33) == I2C_BUS_ERR && K.transfers == 0 && l.last_errno == EINVAL);
+  K.fail_errno = EIO;
+  r = bus.write_reg(bus.ctx, 0x20, 0x09, NULL, 0);
+  check("write_reg: no data and no buffer is the register alone", r == I2C_BUS_ERR && K.seen[0].len == 1 &&
+                                                                      K.seen_buf[0][0] == 0x09);
 
   /* ---- delay and close ----------------------------------------------- */
   t0 = now_ms();

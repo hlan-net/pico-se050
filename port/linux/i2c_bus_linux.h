@@ -18,7 +18,9 @@
  * here; some drivers use EREMOTEIO for other failures as well, which
  * therefore come out as I2C_BUS_NACK too. Everything else (ETIMEDOUT,
  * EAGAIN for a lost arbitration, EIO, ...) is I2C_BUS_ERR. The errno of
- * the last failed transfer stays in last_errno, for a report.
+ * the last failed transfer stays in last_errno, for a report; a transfer
+ * refused here for its length (none, or more than a message holds) is
+ * EINVAL there.
  *
  * Time. A transfer is bounded by the adapter's timeout, which is the
  * driver's choice (one second on most) and applies to every user of the

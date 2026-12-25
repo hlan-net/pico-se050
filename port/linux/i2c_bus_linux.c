@@ -39,10 +39,16 @@ static int transfer(struct i2c_bus_linux *l, struct i2c_msg *msgs, unsigned n, i
   return I2C_BUS_ERR;
 }
 
+/* A length the port does not take: refused before the kernel, as EINVAL. */
+static int refuse(struct i2c_bus_linux *l) {
+  l->last_errno = EINVAL;
+  return I2C_BUS_ERR;
+}
+
 static int linux_read(void *ctx, uint8_t addr, uint8_t *buf, size_t len) {
   struct i2c_msg m = {.addr = addr, .flags = I2C_M_RD, .len = (__u16) len, .buf = buf};
 
-  if (len == 0 || len > MSG_MAX) return I2C_BUS_ERR;
+  if (len == 0 || len > MSG_MAX) return refuse(ctx);
   return transfer(ctx, &m, 1, I2C_BUS_NACK);
 }
 
@@ -50,7 +56,7 @@ static int linux_write(void *ctx, uint8_t addr, const uint8_t *buf, size_t len) 
   /* The kernel only reads the buffer of a message without I2C_M_RD. */
   struct i2c_msg m = {.addr = addr, .flags = 0, .len = (__u16) len, .buf = (__u8 *) (uintptr_t) buf};
 
-  if (len == 0 || len > MSG_MAX) return I2C_BUS_ERR;
+  if (len == 0 || len > MSG_MAX) return refuse(ctx);
   return transfer(ctx, &m, 1, I2C_BUS_NACK);
 }
 
@@ -60,7 +66,7 @@ static int linux_read_reg(void *ctx, uint8_t addr, uint8_t reg, uint8_t *buf, si
       {.addr = addr, .flags = I2C_M_RD, .len = (__u16) len, .buf = buf},
   };
 
-  if (len == 0 || len > MSG_MAX) return I2C_BUS_ERR;
+  if (len == 0 || len > MSG_MAX) return refuse(ctx);
   return transfer(ctx, m, 2, I2C_BUS_ERR);
 }
 
@@ -68,9 +74,9 @@ static int linux_write_reg(void *ctx, uint8_t addr, uint8_t reg, const uint8_t *
   uint8_t b[1 + REG_WRITE_MAX];
   struct i2c_msg m = {.addr = addr, .flags = 0, .len = (__u16) (len + 1), .buf = b};
 
-  if (len > REG_WRITE_MAX) return I2C_BUS_ERR;
+  if (len > REG_WRITE_MAX) return refuse(ctx);
   b[0] = reg;
-  memcpy(b + 1, buf, len);
+  if (len > 0) memcpy(b + 1, buf, len);
   return transfer(ctx, &m, 1, I2C_BUS_ERR);
 }
 
@@ -87,7 +93,6 @@ static void linux_delay(void *ctx, uint32_t ms) {
 int i2c_bus_linux_open(struct i2c_bus *bus, struct i2c_bus_linux *l, const char *dev) {
   unsigned long funcs = 0;
   int e;
-
 
   memset(bus, 0, sizeof(*bus));
   l->last_errno = 0;

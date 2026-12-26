@@ -277,6 +277,10 @@ int se050_policy_encode(const struct se050_policy_rule *rules, size_t n, uint32_
  * Without SE050_ALLOW_READ the public key cannot be read back, and
  * without SE050_ALLOW_GEN and SE050_ALLOW_WRITE the key cannot be
  * replaced in place: only deleted. */
+/* The exact command bytes, for reports and tests: the command's length is
+ * returned, or 0 and nothing written for a set longer than
+ * SE050_POLICY_MAX or a missing one. The set itself is not checked
+ * (se050_policy_encode does that). */
 #define SE050_CMD_P256_GENERATE_POLICY_MAX (16 + SE050_POLICY_MAX)
 size_t se050_cmd_p256_generate_policy(uint32_t id, const uint8_t *policy, size_t policy_len,
                                       uint8_t cmd[SE050_CMD_P256_GENERATE_POLICY_MAX]);

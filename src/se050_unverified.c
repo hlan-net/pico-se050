@@ -501,6 +501,8 @@ size_t se050_cmd_p256_generate_policy(uint32_t id, const uint8_t *policy, size_t
                                       uint8_t cmd[SE050_CMD_P256_GENERATE_POLICY_MAX]) {
   size_t i = 5;
 
+  /* a set that would not fit the command, or is not there: no command */
+  if (policy_len > SE050_POLICY_MAX || (policy_len > 0 && !policy)) return 0;
   memcpy(cmd, head_write_ec, sizeof(head_write_ec));
   i += put_policy(cmd + i, policy, policy_len);
   cmd[i++] = 0x41;
@@ -516,12 +518,14 @@ size_t se050_cmd_p256_generate_policy(uint32_t id, const uint8_t *policy, size_t
 int se050_p256_generate_with_policy(struct se050_t1 *t, uint32_t id, const struct se050_policy_rule *rules, size_t n,
                                     uint16_t *sw) {
   uint8_t cmd[SE050_CMD_P256_GENERATE_POLICY_MAX], policy[SE050_POLICY_MAX];
-  size_t policy_len;
+  size_t policy_len, cmd_len;
 
   *sw = 0;
   if (!user_id(id)) return SE050_T1_ERR_ARG;
   if (se050_policy_encode(rules, n, SE050_RULES_P256, policy, &policy_len) != SE050_T1_OK) return SE050_T1_ERR_ARG;
-  return once_no_data(t, cmd, se050_cmd_p256_generate_policy(id, policy, policy_len, cmd), sw);
+  cmd_len = se050_cmd_p256_generate_policy(id, policy, policy_len, cmd);
+  if (cmd_len == 0) return SE050_T1_ERR_ARG;
+  return once_no_data(t, cmd, cmd_len, sw);
 }
 
 #else

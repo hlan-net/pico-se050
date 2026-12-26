@@ -2804,6 +2804,11 @@ static void test_policies(void) {
   check("policy: with four rules the command is 52 bytes, Lc 2Fh, and stays in its array",
         n == 52 && n == SE050_CMD_P256_GENERATE_POLICY_MAX && cmd[4] == 0x2F && cmd[6] == 36 && cmd[43] == 0x41 && cmd[52] == 0xEE);
 
+  memset(cmd, 0xEE, sizeof(cmd));
+  check("policy: a set longer than 36 bytes, or none where one is named, gives no command and writes nothing",
+        se050_cmd_p256_generate_policy(KEY_ID, pol, 37, cmd) == 0 && se050_cmd_p256_generate_policy(KEY_ID, pol, 45, cmd) == 0 &&
+            se050_cmd_p256_generate_policy(KEY_ID, NULL, 9, cmd) == 0 && cmd[0] == 0xEE && cmd[52] == 0xEE);
+
   /* nothing is sent for a refused set or identifier */
   start_unverified();
   writes = fake.writes;

@@ -13,6 +13,9 @@
  * the SDK leaves the controller in the middle of the transfer; nothing
  * here recovers from that but the next call of i2c_bus_pico_init.
  *
+ * now_ms is the time since boot, so a driver's deadline counts the
+ * transfers themselves (i2c_bus.h).
+ *
  * read_reg and write_reg (at most 32 bytes) are there because i2c_bus.h
  * requires them; the SE050 driver does not use them.
  *

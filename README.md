@@ -123,15 +123,19 @@ static int my_write_reg(void *ctx, uint8_t addr, uint8_t reg, const uint8_t *buf
 static int my_read(void *ctx, uint8_t addr, uint8_t *buf, size_t len);
 static int my_write(void *ctx, uint8_t addr, const uint8_t *buf, size_t len);
 static void my_delay(void *ctx, uint32_t ms);
+static uint32_t my_now(void *ctx); /* optional: milliseconds since boot */
 
 struct i2c_bus bus = {.read_reg = my_read_reg, .write_reg = my_write_reg,
-                      .read = my_read, .write = my_write, .delay_ms = my_delay};
+                      .read = my_read, .write = my_write, .delay_ms = my_delay,
+                      .now_ms = my_now};
 struct se050_t1 t;
+static uint8_t answer[SE050_BUFFER_SIZE]; /* the answer buffer is yours */
 uint8_t ver[16];
 size_t len;
 uint16_t sw;
 
 se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+se050_set_buffer(&t, answer, sizeof(answer));
 if (se050_select(&t, ver, sizeof(ver), &len, &sw) == SE050_T1_OK && sw == 0x9000) {
   /* ver holds the applet's VersionInfo */
 }
@@ -155,7 +159,16 @@ default keys, to try the channel on a part: once per power-up, and not
 again after a failure. Those keys protect nothing (see above).
 
 Set `t.idle` to feed a watchdog during long waits. Every call is bounded by
-`t.budget_ms`. The driver is single context and not reentrant.
+`t.budget_ms`: by the bus's clock, transfers included, if the bus has
+`now_ms` (the Pico and Linux ports do), and otherwise counted in the delays between
+polls only, so that the transfers' own time comes on top.
+
+The library keeps no state of its own: everything is in `struct se050_t1`
+and the answer buffer you give it, both zeroed of the last exchange before
+a call returns (an answer of an unexpected form is kept for
+`se050_last_answer` until the next command). Calls on one chip are not
+reentrant. While a Platform SCP03 channel is attached, `se050_t1_transceive`
+and `se050_t1_transceive_once` are refused, so nothing goes around it.
 
 ## Tests
 

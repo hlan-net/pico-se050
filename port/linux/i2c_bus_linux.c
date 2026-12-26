@@ -80,14 +80,23 @@ static int linux_write_reg(void *ctx, uint8_t addr, uint8_t reg, const uint8_t *
   return transfer(ctx, &m, 1, I2C_BUS_ERR);
 }
 
-/* Sleeps the whole time, through signals: the transport counts its
- * deadline in the delays it asks for. */
+/* Sleeps the whole time, through signals. */
 static void linux_delay(void *ctx, uint32_t ms) {
   struct timespec ts = {.tv_sec = (time_t) (ms / 1000u), .tv_nsec = (long) (ms % 1000u) * 1000000L};
 
   (void) ctx;
   while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {
   }
+}
+
+/* CLOCK_MONOTONIC in milliseconds, wrapping at 2^32: the transport counts
+ * its deadline by it, the transfers' own time included (i2c_bus.h). */
+static uint32_t linux_now(void *ctx) {
+  struct timespec ts;
+
+  (void) ctx;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint32_t) ((uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u);
 }
 
 int i2c_bus_linux_open(struct i2c_bus *bus, struct i2c_bus_linux *l, const char *dev) {
@@ -115,6 +124,7 @@ int i2c_bus_linux_open(struct i2c_bus *bus, struct i2c_bus_linux *l, const char 
   bus->read = linux_read;
   bus->write = linux_write;
   bus->delay_ms = linux_delay;
+  bus->now_ms = linux_now;
   bus->ctx = l;
   return I2C_BUS_OK;
 }

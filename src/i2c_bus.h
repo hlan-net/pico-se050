@@ -5,7 +5,8 @@
  * Drivers (se050_t1.c) call only this, never a vendor SDK, so that they
  * build and are tested on the development machine against a model of the
  * part (test/fake_se050.c). The application supplies the implementation for
- * its microcontroller: four function pointers and a context.
+ * its microcontroller: four function pointers, a delay, optionally a clock,
+ * and a context.
  *
  * read_reg and write_reg address a register of the part: a START, the 7-bit
  * address, the register number, then the data, and a STOP. The part is
@@ -51,6 +52,12 @@ struct i2c_bus {
   /* Wait at least ms milliseconds. May be NULL: a driver that has to wait
    * then only polls. */
   void (*delay_ms)(void *ctx, uint32_t ms);
+  /* The time now, in milliseconds, from a clock that only runs forward
+   * (since boot, say) and does run while a transfer or delay is under
+   * way; it may wrap around at 2^32. May be NULL. With it a
+   * driver that bounds its calls counts the time the transfers themselves
+   * take; without it, only the delays it asked for. */
+  uint32_t (*now_ms)(void *ctx);
   void *ctx;
 };
 

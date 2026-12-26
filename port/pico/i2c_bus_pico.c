@@ -56,6 +56,11 @@ static void pico_delay(void *ctx, uint32_t ms) {
   sleep_ms(ms);
 }
 
+static uint32_t pico_now(void *ctx) {
+  (void) ctx;
+  return to_ms_since_boot(get_absolute_time());
+}
+
 void i2c_bus_pico_init(struct i2c_bus *bus, const struct i2c_bus_pico *cfg) {
   i2c_init(cfg->i2c, cfg->hz ? cfg->hz : I2C_BUS_PICO_HZ);
   gpio_set_function(cfg->sda, GPIO_FUNC_I2C);
@@ -70,5 +75,6 @@ void i2c_bus_pico_init(struct i2c_bus *bus, const struct i2c_bus_pico *cfg) {
   bus->read = pico_read;
   bus->write = pico_write;
   bus->delay_ms = pico_delay;
+  bus->now_ms = pico_now;
   bus->ctx = (void *) cfg;
 }

@@ -29,6 +29,7 @@ static void check(const char *what, int ok) {
 
 static struct fake_se050 fake;
 static struct se050_t1 t;
+static uint8_t answer_buf[SE050_BUFFER_SIZE]; /* the caller's answer buffer (se050_set_buffer) */
 
 /* Every block the code under test has written, in every test, is checked by
  * the model against the list of blocks that may reach the real chip
@@ -51,6 +52,7 @@ static void start(void) {
   reinit();
   bus = fake_se050_bus(&fake);
   se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+  se050_set_buffer(&t, answer_buf, sizeof(answer_buf));
 }
 
 /* ---- the CRC --------------------------------------------------------- */
@@ -933,7 +935,7 @@ static void test_object_bytes(void) {
     check("ReadAttributes answered with tag 42h ([NK]): SE050_ERR_FORMAT",
           se050_read_attributes(&t, 0x7FFF0206, a, sizeof(a), &len, &sw) == SE050_ERR_FORMAT);
     {
-      const uint8_t *raw = se050_last_answer(&len);
+      const uint8_t *raw = se050_last_answer(&t, &len);
       check("... and the answer is there to be shown", len == 30 && raw[0] == 0x42 && raw[1] == 28 && raw[2] == 0x7F);
     }
     fake.attr_tag = 0;
@@ -960,10 +962,12 @@ static void test_object_bytes(void) {
     fake.ids[253] = 0x20000003;
     fake.ids[254] = 0x20000004;
     fake.nids = 255;
-    check("ReadIDList of 255 (1028 bytes): SE050_T1_ERR_OVERFLOW", se050_read_id_list(&t, 0, many, 300, &n, &more, &sw) ==
-                                                                       SE050_T1_ERR_OVERFLOW);
+    se050_set_buffer(&t, answer_buf, SE050_RSP_MAX);
+    check("ReadIDList of 255 (1028 bytes) into a buffer of 1024: SE050_T1_ERR_OVERFLOW",
+          se050_read_id_list(&t, 0, many, 300, &n, &more, &sw) == SE050_T1_ERR_OVERFLOW);
     check("... and the next command resynchronises first and works",
           se050_check_object_exists(&t, 0x20000004, &result, &sw) == 0 && result == 1 && count_pcb(0xC0) == 1);
+    se050_set_buffer(&t, answer_buf, sizeof(answer_buf));
   }
 
   /* answers of odd forms */
@@ -1926,12 +1930,6 @@ static void test_scp03(void) {
     start();
     fake.r_instead = 1;
     fake.r_instead_pcb = 0x81; /* the chip asks for the command again, naming it */
-    check("at most once: the chip asks for the command again: SE050_T1_ERR_UNKNOWN, cause CRC, not sent again",
-          se050_t1_transceive_at_most_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_UNKNOWN &&
-              t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == 1 && fake.apdus == 0);
-    start();
-    fake.r_instead = 1;
-    fake.r_instead_pcb = 0x81;
     check("#11: se050_t1_transceive_once, the same: sent once, SE050_T1_ERR_UNKNOWN, cause CRC",
           se050_t1_transceive_once(&t, get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_UNKNOWN &&
               t.cause == SE050_T1_ERR_CRC && fake.i_blocks_in == 1 && fake.apdus == 0 && !t.once);
@@ -1976,7 +1974,7 @@ static void test_scp03(void) {
 
       se050_cmd_get_random(16, cmd);
       r = se050_exchange_once(&t, cmd, sizeof(cmd), &len, &sw);
-      a = se050_last_answer(&alen);
+      a = se050_last_answer(&t, &alen);
       check("exchange_once in the channel, no fault: the answer, through the channel",
             r == SE050_T1_OK && sw == SE050_SW_OK && fake.scp_wrapped == 1 && scp.open && alen == len &&
                 len >= 2 + 16 && a[0] == 0x41);
@@ -2036,6 +2034,248 @@ static void test_scp03(void) {
             strstr(se050_strerror(SE050_ERR_SCP03_CLOSED), "SCP03"));
 }
 
+/* ---- 0.4.0: the caller's buffer, the bus's clock, no way around the channel ---- */
+
+static int all_zero(const uint8_t *b, size_t n) {
+  size_t i;
+
+  for (i = 0; i < n; i++)
+    if (b[i]) return 0;
+  return 1;
+}
+
+/* A bus with a clock: every transfer takes xfer_ms of it, every delay what
+ * was asked. The transfers go on to the model. */
+struct clocked {
+  struct i2c_bus inner;
+  uint32_t now, xfer_ms;
+  unsigned transfers;
+  uint32_t last_transfer_started; /* the clock when the last transfer began */
+};
+
+static int clocked_read(void *ctx, uint8_t addr, uint8_t *buf, size_t len) {
+  struct clocked *c = ctx;
+
+  c->transfers++;
+  c->last_transfer_started = c->now;
+  c->now += c->xfer_ms;
+  return c->inner.read(c->inner.ctx, addr, buf, len);
+}
+
+static int clocked_write(void *ctx, uint8_t addr, const uint8_t *buf, size_t len) {
+  struct clocked *c = ctx;
+
+  c->transfers++;
+  c->last_transfer_started = c->now;
+  c->now += c->xfer_ms;
+  return c->inner.write(c->inner.ctx, addr, buf, len);
+}
+
+static void clocked_delay(void *ctx, uint32_t ms) {
+  struct clocked *c = ctx;
+
+  c->now += ms;
+  c->inner.delay_ms(c->inner.ctx, ms);
+}
+
+static uint32_t clocked_now(void *ctx) {
+  return ((struct clocked *) ctx)->now;
+}
+
+static struct clocked clk;
+
+/* As start(), on a bus whose transfers take xfer_ms each; with or without
+ * the clock being shown to the transport. */
+static void start_clocked(uint32_t xfer_ms, uint32_t from, bool with_clock) {
+  struct i2c_bus bus;
+
+  reinit();
+  memset(&clk, 0, sizeof(clk));
+  clk.inner = fake_se050_bus(&fake);
+  clk.xfer_ms = xfer_ms;
+  clk.now = from;
+  memset(&bus, 0, sizeof(bus));
+  bus.read = clocked_read;
+  bus.write = clocked_write;
+  bus.delay_ms = clocked_delay;
+  if (with_clock) bus.now_ms = clocked_now;
+  bus.ctx = &clk;
+  se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+  se050_set_buffer(&t, answer_buf, sizeof(answer_buf));
+}
+
+static unsigned idles;
+
+static void count_idle(void *ctx) {
+  (void) ctx;
+  idles++;
+}
+
+static const uint8_t cmd_get_version[5] = {0x80, 0x04, 0x00, 0x20, 0x00};
+
+static void test_buffer(void) {
+  uint8_t data[160], small[8], rsp[64];
+  size_t len;
+  uint16_t sw;
+  int r, i, any;
+
+  /* the answer buffer is the caller's */
+  {
+    struct i2c_bus bus;
+
+    reinit();
+    bus = fake_se050_bus(&fake);
+    se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+    check("no answer buffer given: SE050_T1_ERR_ARG and nothing is sent",
+          se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_ERR_ARG && fake.writes == 0 &&
+              fake.reads == 0);
+    len = 9;
+    check("... and se050_last_answer has nothing: NULL and 0", se050_last_answer(&t, &len) == NULL && len == 0);
+    len = 9;
+    check("... as without a transport", se050_last_answer(NULL, &len) == NULL && len == 0);
+    se050_forget_answer(NULL);
+    se050_set_buffer(NULL, answer_buf, sizeof(answer_buf));
+    se050_set_buffer(&t, answer_buf, sizeof(answer_buf));
+    check("with a buffer the same command works",
+          se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK && len == 7);
+  }
+  start();
+  memset(answer_buf, 0xEE, sizeof(answer_buf));
+  r = se050_get_random(&t, data, 128, &sw);
+  for (any = 0, i = 0; i < 128; i++) any |= data[i];
+  check("GetRandom of 128: the bytes are in the caller's array", r == SE050_T1_OK && any);
+  check("... and the answer buffer is zeroed, all of it", all_zero(answer_buf, sizeof(answer_buf)));
+  check("... as are the transport's block buffers",
+        all_zero(t.rx, sizeof(t.rx)) && all_zero(t.last, sizeof(t.last)) && t.rx_len == 0 && t.last_len == 0);
+  check("... and se050_last_answer has nothing", (se050_last_answer(&t, &len), len == 0));
+  memset(answer_buf, 0xEE, sizeof(answer_buf));
+  check("an answer with an error status word is zeroed too",
+        se050_read_attributes(&t, 0x57410001, data, sizeof(data), &len, &sw) == SE050_ERR_SW &&
+            all_zero(answer_buf, sizeof(answer_buf)));
+  check("... and one that does not fit the caller's array",
+        se050_get_version(&t, small, 3, &len, &sw) == SE050_T1_ERR_OVERFLOW &&
+            all_zero(answer_buf, sizeof(answer_buf)));
+  fake.attr_tag = 0x42;
+  r = se050_read_attributes(&t, 0x7FFF0206, data, sizeof(data), &len, &sw);
+  check("an answer of an unexpected form is kept for se050_last_answer",
+        r == SE050_ERR_FORMAT && se050_last_answer(&t, &len) == answer_buf && len == 30 && answer_buf[0] == 0x42);
+  check("... but not in the transport", all_zero(t.rx, sizeof(t.rx)) && all_zero(t.last, sizeof(t.last)));
+  se050_forget_answer(&t);
+  check("... until se050_forget_answer",
+        all_zero(answer_buf, sizeof(answer_buf)) && (se050_last_answer(&t, &len), len == 0));
+  r = se050_read_attributes(&t, 0x7FFF0206, data, sizeof(data), &len, &sw);
+  fake.attr_tag = 0;
+  check("... or the next command",
+        r == SE050_ERR_FORMAT && se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK &&
+            all_zero(answer_buf, sizeof(answer_buf)));
+  {
+    uint8_t tiny[24]; /* GetRandom of 16 answers 22 bytes in the clear */
+
+    start();
+    se050_set_buffer(&t, tiny, sizeof(tiny));
+    check("a small buffer takes a small answer", se050_get_random(&t, data, 16, &sw) == SE050_T1_OK);
+    check("... and a larger one is SE050_T1_ERR_OVERFLOW, the buffer zeroed",
+          se050_get_random(&t, data, 32, &sw) == SE050_T1_ERR_OVERFLOW && all_zero(tiny, sizeof(tiny)));
+    check("... after which the next command works",
+          se050_get_random(&t, data, 16, &sw) == SE050_T1_OK && all_zero(tiny, sizeof(tiny)));
+  }
+  start();
+  check("the transport's own calls leave nothing in its block buffers either: GET ATR",
+        se050_t1_get_atr(&t, data, sizeof(data), &len) == SE050_T1_OK && len > 0 && all_zero(t.rx, sizeof(t.rx)) &&
+            all_zero(t.last, sizeof(t.last)));
+  check("... se050_t1_transceive", se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_OK &&
+                                       len == 11 && all_zero(t.rx, sizeof(t.rx)) && all_zero(t.last, sizeof(t.last)));
+  fake.mute = true;
+  t.budget_ms = 20;
+  check("... and a call that fails", se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len) != SE050_T1_OK &&
+                                         all_zero(t.rx, sizeof(t.rx)) && all_zero(t.last, sizeof(t.last)));
+}
+
+/* the deadline by the bus's clock */
+static void test_clock(void) {
+  uint8_t data[16], rsp[64];
+  size_t len;
+  uint16_t sw;
+  uint32_t t0;
+  int r;
+
+  start_clocked(5, 0, false);
+  fake.mute = true;
+  t.budget_ms = 100;
+  r = se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len);
+  check("no clock, transfers of 5 ms, a chip that never answers: the call takes far longer than its budget",
+        r != SE050_T1_OK && clk.now > 3 * t.budget_ms && t.stats.took_ms == 0);
+  start_clocked(5, 0, true);
+  fake.mute = true;
+  t.budget_ms = 100;
+  r = se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len);
+  check("with the clock: it ends within its budget and one transfer",
+        r != SE050_T1_OK && clk.now >= t.budget_ms && clk.now <= t.budget_ms + 5 && clk.last_transfer_started < 100);
+  check("... and reports the time it took", t.stats.took_ms == clk.now);
+  start_clocked(5, 0xFFFFFFF0u, true);
+  fake.mute = true;
+  t.budget_ms = 100;
+  t0 = clk.now;
+  r = se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len);
+  check("... the same across a wrap of the clock",
+        r != SE050_T1_OK && clk.now - t0 >= 100 && clk.now - t0 <= 105 && t.stats.took_ms == clk.now - t0);
+  start_clocked(5, 0, true);
+  fake.hold_cmd_ms = 2000;
+  t.budget_ms = 5000;
+  r = se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len);
+  check("with the clock, a chip that does not answer in a block waiting time: timeout at BWT, by the clock",
+        r == SE050_T1_ERR_TIMEOUT && clk.now >= SE050_T1_BWT_MS && clk.now <= SE050_T1_BWT_MS + 12);
+  start_clocked(5, 0, true);
+  check("with the clock, a healthy exchange works as before",
+        se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK && len == 7 &&
+            t.stats.took_ms == clk.now && t.stats.took_ms > t.stats.waited_ms);
+  start_clocked(30, 0, true);
+  fake.mute = true;
+  t.budget_ms = 1000;
+  idles = 0;
+  t.idle = count_idle;
+  r = se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len);
+  check("with the clock, idle() is called by the clock: about every 100 ms of a 1000 ms call",
+        r != SE050_T1_OK && idles >= 7 && idles <= 10);
+  start_clocked(5, 0, true);
+  t.budget_ms = 12;
+  fake.corrupt_out = 100; /* every answer damaged: the retries would go on */
+  r = se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len);
+  check("with the clock, no block is written once the deadline has passed",
+        r != SE050_T1_OK && clk.last_transfer_started < 12 + 5);
+}
+
+/* nothing goes around the channel */
+static void test_channel(void) {
+  uint8_t data[16], rsp[64];
+  size_t len;
+  uint16_t sw;
+  unsigned writes;
+  int r;
+
+  start();
+  r = scp_open();
+  writes = fake.writes;
+  len = 9;
+  check("in an open channel se050_t1_transceive is refused: SE050_T1_ERR_ARG, nothing sent, no answer length",
+        r == SE050_T1_OK && se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_ARG &&
+            fake.writes == writes && !t.outcome_unknown && len == 0);
+  check("... and se050_t1_transceive_once",
+        se050_t1_transceive_once(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_ARG &&
+            fake.writes == writes && !t.outcome_unknown && !t.once);
+  check("... and the channel still works",
+        se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK && len == 7 && scp.open);
+  se050_scp03_fail(&scp);
+  writes = fake.writes;
+  check("a channel closed by a failure refuses them too",
+        se050_t1_transceive(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_ERR_ARG &&
+            fake.writes == writes);
+  se050_scp03_close(&t, &scp);
+  check("after se050_scp03_close they send again, in the clear",
+        se050_t1_transceive(&t, se050_cmd_select, sizeof(se050_cmd_select), rsp, sizeof(rsp), &len) == SE050_T1_OK &&
+            se050_t1_transceive_once(&t, cmd_get_version, 5, rsp, sizeof(rsp), &len) == SE050_T1_OK && len == 11);
+}
+
 int main(void) {
   test_crc();
   test_init();
@@ -2049,6 +2289,9 @@ int main(void) {
   test_aes();
   test_scp03_vectors();
   test_scp03();
+  test_buffer();
+  test_clock();
+  test_channel();
   reinit();
   if (forbidden_total) printf("     the last block that was not allowed had PCB %02x\n", forbidden_last);
   check("in all of the tests, no block outside the allowed list was written to the chip", forbidden_total == 0);

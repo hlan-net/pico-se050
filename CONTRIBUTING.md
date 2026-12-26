@@ -34,7 +34,11 @@ use GitHub's private vulnerability reporting on this repository
   the hardware only through `i2c_bus.h`; anything specific to a
   microcontroller goes under `port/`.
 - Every call stays bounded: no loop may wait without counting against
-  `budget_ms`, and long waits call `idle`.
+  `budget_ms`, and long waits call `idle`. Bus transfers and delays go
+  through the helpers in `se050_t1.c` that read the bus's clock.
+- No static state in `src/`, and nothing of an answer left behind: an
+  answer goes to the caller's buffer and is zeroed before the call
+  returns.
 - Each file starts with `SPDX-License-Identifier: Apache-2.0`.
 - Follow the style around you: two-space indentation, lines up to about
   120 characters, comments in plain full sentences.
@@ -91,8 +95,8 @@ session, or changes the chip in any other way:
 
 1. is sent at most once, with `se050_exchange_once`
    (`src/se050_apdu_internal.h`), which goes through the Platform SCP03
-   channel when one is attached and uses `se050_t1_transceive_once` in
-   either case, and the caller handles
+   channel when one is attached and sends as `se050_t1_transceive_once`
+   does in either case, and the caller handles
    `SE050_T1_ERR_UNKNOWN` by reading the chip's state before anything else;
 2. is known to the model (`test/fake_se050.c`), and the list of blocks
    that may reach a real part (`test/fake_se050.h`) is extended byte by

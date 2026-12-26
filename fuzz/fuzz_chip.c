@@ -58,12 +58,18 @@ static void delay(void *ctx, uint32_t ms) {
   ((struct feed *) ctx)->ms += ms;
 }
 
+/* a clock on which every delay is its length and every transfer free */
+static uint32_t now(void *ctx) {
+  return ((struct feed *) ctx)->ms;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   struct feed f = {data, size, 0};
   struct i2c_bus bus = {.read_reg = rreg, .write_reg = wreg, .read = rd, .write = wr, .delay_ms = delay, .ctx = &f};
+  if (size && (data[0] & 1)) bus.now_ms = now; /* half of the inputs run with the bus's clock */
   struct se050_t1 t;
   struct se050_attributes a;
-  uint8_t buf[64], res;
+  uint8_t buf[64], res, answer[SE050_BUFFER_SIZE];
   uint32_t ids[16], bytes;
   size_t len, n;
   uint16_t sw;
@@ -73,6 +79,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   se050_parse_attributes(data, size, &a);
 
   se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+  se050_set_buffer(&t, answer, sizeof(answer));
   t.budget_ms = 50; /* keep each call short; the deadline is counted in delays */
   se050_select(&t, buf, sizeof(buf), &len, &sw);
   se050_get_version(&t, buf, sizeof(buf), &len, &sw);

@@ -111,14 +111,13 @@
  */
 #include "se050_apdu.h"
 #include "se050_apdu_internal.h"
+#include "se050_t1_internal.h"
 
 #include <string.h>
 
 #ifndef SE050_NO_SCP03
 #include "se050_scp03.h"
-#define RSP_EXTRA SE050_SCP03_OVERHEAD
-#else
-#define RSP_EXTRA 0
+_Static_assert(SE050_BUFFER_SIZE == SE050_RSP_MAX + SE050_SCP03_OVERHEAD, "room for an answer in the channel");
 #endif
 
 /* P2 of CheckObjectExists. 27h, and NOT 28h (DeleteObject) or 2Ah
@@ -193,62 +192,79 @@ const char *se050_strerror(int err) {
   return se050_t1_strerror(err);
 }
 
-/* The answer to the last command; shared, as the transport is not
- * reentrant either. Static rather than on the stack: the largest answer
- * taken is a list of identifiers. In an SCP03 channel the answer arrives
- * encrypted, up to SE050_SCP03_OVERHEAD bytes longer, and is decrypted
- * in place. */
-static uint8_t rsp[SE050_RSP_MAX + RSP_EXTRA];
-static size_t rsp_data_len;
-
-const uint8_t *se050_last_answer(size_t *len) {
-  *len = rsp_data_len;
-  return rsp;
+/* The answer to the last command is in the caller's buffer (t->answer,
+ * se050_set_buffer); nothing of it is kept in this file. In an SCP03
+ * channel the answer arrives encrypted, up to SE050_SCP03_OVERHEAD bytes
+ * longer, and is decrypted in place. */
+void se050_set_buffer(struct se050_t1 *t, uint8_t *buf, size_t cap) {
+  if (!t) return;
+  t->answer = buf;
+  t->answer_cap = buf ? cap : 0;
+  t->answer_len = 0;
 }
 
-/* Send cmd; the answer's data in rsp, *data_len bytes, and its status word.
- * once: the command must not run twice, and is put on the bus at most once
- * (se050_t1_transceive_once), in the clear and in the channel alike; a
- * failure whose outcome is unknown is SE050_T1_ERR_UNKNOWN, and in the
- * channel closes it on this side, as every transport failure does. */
+void se050_forget_answer(struct se050_t1 *t) {
+  if (!t) return;
+  if (t->answer) se050_t1_wipe(t->answer, t->answer_cap);
+  t->answer_len = 0;
+}
+
+const uint8_t *se050_last_answer(const struct se050_t1 *t, size_t *len) {
+  if (len) *len = t && t->answer ? t->answer_len : 0;
+  return t ? t->answer : NULL;
+}
+
+/* The end of every command of se050_apdu.h: the answer has been copied to
+ * where the caller asked, or not taken, and is zeroed in the buffer. Only
+ * an answer of an unexpected form is kept, for se050_last_answer. */
+static int done(struct se050_t1 *t, int r) {
+  if (r != SE050_ERR_FORMAT) se050_forget_answer(t);
+  return r;
+}
+
+/* Send cmd; the answer's data in t->answer, *data_len bytes, and its status
+ * word. once: the command must not run twice, and is put on the bus at most
+ * once, in the clear and in the channel alike; a failure whose outcome is
+ * unknown is SE050_T1_ERR_UNKNOWN, and in the channel closes it on this
+ * side, as every transport failure does. The caller ends with done(). */
 static int send(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, bool once, size_t *data_len,
                 uint16_t *sw) {
+  uint8_t *rsp;
   size_t len;
   int r;
 
   *sw = 0;
   *data_len = 0;
-  rsp_data_len = 0;
+  if (!t || !t->answer || t->answer_cap == 0) return SE050_T1_ERR_ARG; /* no buffer: nothing is sent */
+  se050_forget_answer(t);
+  rsp = t->answer;
 #ifndef SE050_NO_SCP03
-  if (t && t->scp03) {
+  if (t->scp03) {
     uint8_t wire[SE050_T1_INF_MAX];
     size_t wire_len;
 
     r = se050_scp03_wrap(t->scp03, cmd, cmd_len, wire, sizeof(wire), &wire_len);
     if (r != SE050_T1_OK) return r;
-    r = once ? se050_t1_transceive_once(t, wire, wire_len, rsp, sizeof(rsp), &len)
-             : se050_t1_transceive(t, wire, wire_len, rsp, sizeof(rsp), &len);
+    r = se050_t1_exchange(t, wire, wire_len, rsp, t->answer_cap, &len, once);
     if (r != SE050_T1_OK) {
       se050_scp03_fail(t->scp03); /* the chip's counter and ours may now differ */
       return r;
     }
     r = se050_scp03_unwrap(t->scp03, rsp, &len);
     if (r != SE050_T1_OK) return r;
-    if (len > SE050_RSP_MAX) return SE050_T1_ERR_OVERFLOW;
   } else
 #endif
   {
-    r = once ? se050_t1_transceive_once(t, cmd, cmd_len, rsp, SE050_RSP_MAX, &len)
-             : se050_t1_transceive(t, cmd, cmd_len, rsp, SE050_RSP_MAX, &len);
+    r = se050_t1_exchange(t, cmd, cmd_len, rsp, t->answer_cap, &len, once);
     if (r != SE050_T1_OK) return r;
   }
   if (len < 2) {
-    rsp_data_len = len; /* no status word: the byte, if any, is kept for se050_last_answer */
+    t->answer_len = len; /* no status word: the byte, if any, is kept for se050_last_answer */
     return SE050_ERR_FORMAT;
   }
   *sw = (uint16_t) (rsp[len - 2] << 8 | rsp[len - 1]);
   *data_len = len - 2;
-  rsp_data_len = len - 2;
+  t->answer_len = len - 2;
   return *sw == SE050_SW_OK ? SE050_T1_OK : SE050_ERR_SW;
 }
 
@@ -260,7 +276,8 @@ static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size
 
 /* A command that changes the chip (CONTRIBUTING.md, "Commands that change
  * the chip"): at most once, in the clear or in the channel. None of the
- * commands here uses it yet. */
+ * commands here uses it yet. The answer stays in the buffer for the caller,
+ * who ends with done(), or se050_forget_answer from outside this file. */
 int se050_exchange_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw) {
   return send(t, cmd, cmd_len, true, data_len, sw);
 }
@@ -315,11 +332,11 @@ int se050_select(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uin
   *sw = 0;
   if (t && t->scp03) return SE050_T1_ERR_ARG; /* it would end the channel */
   r = exchange(t, se050_cmd_select, sizeof(se050_cmd_select), &n, sw);
-  if (r != SE050_T1_OK) return r;
-  if (n > cap) return SE050_T1_ERR_OVERFLOW;
-  memcpy(data, rsp, n);
+  if (r != SE050_T1_OK) return done(t, r);
+  if (n > cap) return done(t, SE050_T1_ERR_OVERFLOW);
+  memcpy(data, t->answer, n);
   *len = n;
-  return SE050_T1_OK;
+  return done(t, SE050_T1_OK);
 }
 
 int se050_get_version(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uint16_t *sw) {
@@ -329,13 +346,13 @@ int se050_get_version(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len
 
   *len = 0;
   r = exchange(t, se050_cmd_get_version, sizeof(se050_cmd_get_version), &n, sw);
-  if (r != SE050_T1_OK) return r;
-  r = tlv(rsp, n, 0x41, &val, &vlen);
-  if (r != SE050_T1_OK) return r;
-  if (vlen > cap) return SE050_T1_ERR_OVERFLOW;
+  if (r != SE050_T1_OK) return done(t, r);
+  r = tlv(t->answer, n, 0x41, &val, &vlen);
+  if (r != SE050_T1_OK) return done(t, r);
+  if (vlen > cap) return done(t, SE050_T1_ERR_OVERFLOW);
   memcpy(data, val, vlen);
   *len = vlen;
-  return SE050_T1_OK;
+  return done(t, SE050_T1_OK);
 }
 
 int se050_get_random(struct se050_t1 *t, uint8_t *out, size_t n, uint16_t *sw) {
@@ -348,12 +365,12 @@ int se050_get_random(struct se050_t1 *t, uint8_t *out, size_t n, uint16_t *sw) {
   if (n == 0 || n > SE050_RANDOM_MAX) return SE050_T1_ERR_ARG;
   se050_cmd_get_random(n, cmd);
   r = exchange(t, cmd, sizeof(cmd), &len, sw);
-  if (r != SE050_T1_OK) return r;
-  r = tlv(rsp, len, 0x41, &val, &vlen);
-  if (r != SE050_T1_OK) return r;
-  if (vlen != n) return SE050_ERR_FORMAT;
+  if (r != SE050_T1_OK) return done(t, r);
+  r = tlv(t->answer, len, 0x41, &val, &vlen);
+  if (r != SE050_T1_OK) return done(t, r);
+  if (vlen != n) return done(t, SE050_ERR_FORMAT);
   memcpy(out, val, n);
-  return SE050_T1_OK;
+  return done(t, SE050_T1_OK);
 }
 
 int se050_read_ec_curve_list(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uint16_t *sw) {
@@ -363,13 +380,13 @@ int se050_read_ec_curve_list(struct se050_t1 *t, uint8_t *data, size_t cap, size
 
   *len = 0;
   r = exchange(t, se050_cmd_read_ec_curve_list, sizeof(se050_cmd_read_ec_curve_list), &n, sw);
-  if (r != SE050_T1_OK) return r;
-  r = tlv_only(rsp, n, 0x41, &val, &vlen);
-  if (r != SE050_T1_OK) return r;
-  if (vlen > cap) return SE050_T1_ERR_OVERFLOW;
+  if (r != SE050_T1_OK) return done(t, r);
+  r = tlv_only(t->answer, n, 0x41, &val, &vlen);
+  if (r != SE050_T1_OK) return done(t, r);
+  if (vlen > cap) return done(t, SE050_T1_ERR_OVERFLOW);
   memcpy(data, val, vlen);
   *len = vlen;
-  return SE050_T1_OK;
+  return done(t, SE050_T1_OK);
 }
 
 int se050_get_free_memory(struct se050_t1 *t, uint8_t type, uint32_t *bytes, bool *or_more, uint16_t *sw) {
@@ -382,16 +399,16 @@ int se050_get_free_memory(struct se050_t1 *t, uint8_t type, uint32_t *bytes, boo
   *or_more = false;
   if (type < SE050_MEM_PERSISTENT || type > SE050_MEM_TRANSIENT_DESELECT) return SE050_T1_ERR_ARG;
   r = exchange(t, se050_cmd_get_free_memory[type - 1], sizeof(se050_cmd_get_free_memory[0]), &n, sw);
-  if (r != SE050_T1_OK) return r;
-  r = tlv_only(rsp, n, 0x41, &val, &vlen);
-  if (r != SE050_T1_OK) return r;
-  if (vlen != 2 && vlen != 4) return SE050_ERR_FORMAT;
+  if (r != SE050_T1_OK) return done(t, r);
+  r = tlv_only(t->answer, n, 0x41, &val, &vlen);
+  if (r != SE050_T1_OK) return done(t, r);
+  if (vlen != 2 && vlen != 4) return done(t, SE050_ERR_FORMAT);
   for (i = 0; i < vlen; i++) *bytes = *bytes << 8 | val[i];
   if (vlen == 2 && *bytes == 0x7FFF) { /* a cap: 32768 bytes or more (see above) */
     *bytes = 32768;
     *or_more = true;
   }
-  return SE050_T1_OK;
+  return done(t, SE050_T1_OK);
 }
 
 int se050_read_id_list(struct se050_t1 *t, uint16_t offset, uint32_t *ids, size_t cap, size_t *n, uint8_t *more,
@@ -405,22 +422,22 @@ int se050_read_id_list(struct se050_t1 *t, uint16_t offset, uint32_t *ids, size_
   *more = 0;
   se050_cmd_read_id_list(offset, cmd);
   r = exchange(t, cmd, sizeof(cmd), &len, sw);
-  if (r != SE050_T1_OK) return r;
-  r = tlv_next(rsp, len, &pos, 0x41, &val, &vlen);
-  if (r != SE050_T1_OK) return r;
-  if (vlen != 1) return SE050_ERR_FORMAT;
+  if (r != SE050_T1_OK) return done(t, r);
+  r = tlv_next(t->answer, len, &pos, 0x41, &val, &vlen);
+  if (r != SE050_T1_OK) return done(t, r);
+  if (vlen != 1) return done(t, SE050_ERR_FORMAT);
   *more = val[0];
-  r = tlv_next(rsp, len, &pos, 0x42, &val, &vlen);
-  if (r != SE050_T1_OK) return r;
-  if (pos != len || vlen % 4) return SE050_ERR_FORMAT;
-  if (vlen / 4 > cap) return SE050_T1_ERR_OVERFLOW;
+  r = tlv_next(t->answer, len, &pos, 0x42, &val, &vlen);
+  if (r != SE050_T1_OK) return done(t, r);
+  if (pos != len || vlen % 4) return done(t, SE050_ERR_FORMAT);
+  if (vlen / 4 > cap) return done(t, SE050_T1_ERR_OVERFLOW);
   for (i = 0; i < vlen / 4; i++) {
     const uint8_t *p = val + 4 * i;
 
     ids[i] = (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
   }
   *n = vlen / 4;
-  return SE050_T1_OK;
+  return done(t, SE050_T1_OK);
 }
 
 int se050_check_object_exists(struct se050_t1 *t, uint32_t id, uint8_t *result, uint16_t *sw) {
@@ -432,12 +449,12 @@ int se050_check_object_exists(struct se050_t1 *t, uint32_t id, uint8_t *result, 
   *result = 0;
   se050_cmd_check_object_exists(id, cmd);
   r = exchange(t, cmd, sizeof(cmd), &len, sw);
-  if (r != SE050_T1_OK) return r;
-  r = tlv_only(rsp, len, 0x41, &val, &vlen);
-  if (r != SE050_T1_OK) return r;
-  if (vlen != 1) return SE050_ERR_FORMAT;
+  if (r != SE050_T1_OK) return done(t, r);
+  r = tlv_only(t->answer, len, 0x41, &val, &vlen);
+  if (r != SE050_T1_OK) return done(t, r);
+  if (vlen != 1) return done(t, SE050_ERR_FORMAT);
   *result = val[0];
-  return SE050_T1_OK;
+  return done(t, SE050_T1_OK);
 }
 
 int se050_read_attributes(struct se050_t1 *t, uint32_t id, uint8_t *data, size_t cap, size_t *len, uint16_t *sw) {
@@ -449,13 +466,13 @@ int se050_read_attributes(struct se050_t1 *t, uint32_t id, uint8_t *data, size_t
   *len = 0;
   se050_cmd_read_attributes(id, cmd);
   r = exchange(t, cmd, sizeof(cmd), &n, sw);
-  if (r != SE050_T1_OK) return r;
-  r = tlv_only(rsp, n, 0x43, &val, &vlen);
-  if (r != SE050_T1_OK) return r;
-  if (vlen > cap) return SE050_T1_ERR_OVERFLOW;
+  if (r != SE050_T1_OK) return done(t, r);
+  r = tlv_only(t->answer, n, 0x43, &val, &vlen);
+  if (r != SE050_T1_OK) return done(t, r);
+  if (vlen > cap) return done(t, SE050_T1_ERR_OVERFLOW);
   memcpy(data, val, vlen);
   *len = vlen;
-  return SE050_T1_OK;
+  return done(t, SE050_T1_OK);
 }
 
 static uint32_t be32(const uint8_t *p) {

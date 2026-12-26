@@ -117,6 +117,7 @@ int main(int argc, char **argv) {
   struct i2c_bus_linux l;
   struct i2c_bus bus;
   struct se050_t1 t;
+  static uint8_t answer[SE050_BUFFER_SIZE]; /* the library's answer buffer: ours, zeroed after every command */
   uint8_t buf[64];
   size_t len;
   uint16_t sw;
@@ -147,6 +148,7 @@ int main(int argc, char **argv) {
     return 2;
   }
   se050_t1_init(&t, &bus, (uint8_t) addr);
+  se050_set_buffer(&t, answer, sizeof(answer));
   if (tracing) {
     t.trace = trace;
     t.trace_fail = trace_fail;

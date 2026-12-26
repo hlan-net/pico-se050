@@ -46,6 +46,7 @@ int main(void) {
   struct i2c_bus_linux l;
   struct i2c_bus bus;
   struct se050_t1 t;
+  static uint8_t answer[SE050_BUFFER_SIZE];
   uint8_t buf[64], big[40] = {0};
   uint32_t ids[8], t0;
   size_t len, n;
@@ -76,10 +77,11 @@ int main(void) {
   K.funcs = I2C_FUNC_I2C | I2C_FUNC_SMBUS_BYTE;
 
   r = i2c_bus_linux_open(&bus, &l, "/dev/null");
-  check("open: an I2C adapter is taken, all five functions set, nothing sent",
+  check("open: an I2C adapter is taken, all six functions set, nothing sent",
         r == I2C_BUS_OK && l.fd >= 0 && l.last_errno == 0 && bus.read && bus.write && bus.read_reg && bus.write_reg &&
-            bus.delay_ms && bus.ctx == &l && K.transfers == 0);
+            bus.delay_ms && bus.now_ms && bus.ctx == &l && K.transfers == 0);
   check("the transport takes the bus", se050_t1_init(&t, &bus, SE050_I2C_ADDR) == SE050_T1_OK);
+  se050_set_buffer(&t, answer, sizeof(answer));
 
   /* ---- the commands, through the port, against the model ------------- */
   fake.busy_polls = 3;

@@ -102,15 +102,17 @@
  * H. The key version of the platform keys: 0Bh (sss/ex/inc/ex_sss_auth.h
  *    line 109, EX_SSS_AUTH_SE05X_KEY_VERSION_NO).
  * I. How each is sent (CONTRIBUTING.md, "Commands that change the chip"):
- *    SELECT and INITIALIZE UPDATE with se050_t1_transceive, since sending
- *    them twice only starts the opening again; EXTERNAL AUTHENTICATE with
- *    se050_t1_transceive_once, so that it is not sent a second time even
+ *    all through se050_t1_exchange (se050_t1_internal.h), since the public
+ *    calls refuse while the channel is attached. SELECT and INITIALIZE
+ *    UPDATE as se050_t1_transceive sends, since sending
+ *    them twice only starts the opening again; EXTERNAL AUTHENTICATE as
+ *    se050_t1_transceive_once does, so that it is not sent a second time even
  *    when the chip asks for it again, and if its fate is unknown the
  *    channel is taken as not open (the next opening selects the applet
- *    afresh). The commands in the channel that only read go with
- *    se050_t1_transceive as in the clear; a second copy of one would fail
+ *    afresh). The commands in the channel that only read go the first
+ *    way, as in the clear; a second copy of one would fail
  *    its MAC on the chip, since the chaining value has moved on. A command
- *    that changes the chip goes with se050_t1_transceive_once in the
+ *    that changes the chip goes at most once in the
  *    channel too (se050_apdu.c, exchange_once).
  *
  * None of this has run on a part yet; the model in test/fake_se050.c is
@@ -121,6 +123,7 @@
 #include <string.h>
 
 #include "se050_apdu.h"
+#include "se050_t1_internal.h"
 
 #define CLA_SM 0x04 /* the secure messaging bit of CLA */
 #define SECURITY_LEVEL 0x33 /* C-DECRYPTION, R-ENCRYPTION, C-MAC, R-MAC */
@@ -200,7 +203,7 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   t->scp03 = s; /* from here on, nothing of se050_apdu.h goes out in the clear */
 
   /* A: SELECT, in the clear; the answer tells which counter rule applies (G). */
-  r = se050_t1_transceive(t, se050_cmd_select, sizeof(se050_cmd_select), rsp, sizeof(rsp), &len);
+  r = se050_t1_exchange(t, se050_cmd_select, sizeof(se050_cmd_select), rsp, sizeof(rsp), &len, false);
   if (r != SE050_T1_OK) return r;
   if (len < 2) return SE050_ERR_FORMAT;
   *sw = (uint16_t) (rsp[len - 2] << 8 | rsp[len - 1]);
@@ -217,7 +220,7 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   cmd[3] = 0x00;
   cmd[4] = 0x08;
   memcpy(cmd + 5, host_challenge, 8);
-  r = se050_t1_transceive(t, cmd, 13, rsp, sizeof(rsp), &len);
+  r = se050_t1_exchange(t, cmd, 13, rsp, sizeof(rsp), &len, false);
   if (r != SE050_T1_OK) return r;
   if (len < 2) return SE050_ERR_FORMAT;
   *sw = (uint16_t) (rsp[len - 2] << 8 | rsp[len - 1]);
@@ -258,7 +261,7 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
   se050_wipe(mac, sizeof(mac));
   se050_wipe(crypt, sizeof(crypt));
   se050_wipe(context, sizeof(context));
-  r = se050_t1_transceive_once(t, cmd, 21, rsp, sizeof(rsp), &len);
+  r = se050_t1_exchange(t, cmd, 21, rsp, sizeof(rsp), &len, true);
   if (r == SE050_T1_OK && len < 2) r = SE050_ERR_FORMAT;
   if (r == SE050_T1_OK) {
     *sw = (uint16_t) (rsp[len - 2] << 8 | rsp[len - 1]);

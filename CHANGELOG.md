@@ -7,26 +7,10 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
-### Added
-
-- `port/linux`: the bus over Linux's i2c-dev (`/dev/i2c-N`), for a
-  Raspberry Pi or any other board Linux runs on; CMake target
-  `pico_se050_i2c_linux`. Nothing in `src/` changed for it.
-- `examples/linux_info`: `se050_info`, which runs the eight read-only
-  commands once on a Linux I2C bus and prints the answers (`-t`: every
-  block). `make linux` builds it.
-- `make test-linux`: the port and `se050_info` against the model, with
-  their ioctl calls redirected to it (`test/fake_i2cdev.h`).
-
-### Known limitations
-
-- `port/linux` and `se050_info` are tested against the model only; they
-  have not been run on a part.
-
 ## [0.3.0] - 2026-12-24
 
 A command is never sent twice by `_once`, and the channel opens only on
-a part that reports what was seen.
+a part that reports what was seen. A second bus, for Linux.
 
 ### Changed
 
@@ -65,9 +49,19 @@ a part that reports what was seen.
   applications): the at-most-once path, in the clear and through a
   Platform SCP03 channel, for the first command that changes the chip
   ([#11](https://github.com/hlan-net/pico-se050/issues/11)).
+- `port/linux`: the bus over Linux's i2c-dev (`/dev/i2c-N`), for a
+  Raspberry Pi or any other board Linux runs on; CMake target
+  `pico_se050_i2c_linux`. Nothing in `src/` changed for it.
+- `examples/linux_info`: `se050_info`, which runs the eight read-only
+  commands once on a Linux I2C bus and prints the answers (`-t`: every
+  block). `make linux` builds it.
+- `make test-linux`: the port and `se050_info` against the model, with
+  their ioctl calls redirected to it (`test/fake_i2cdev.h`).
 
 ### Known limitations
 
+- `port/linux` and `se050_info` are tested against the model only; they
+  have not been run on a part.
 - The changes of this version are tested against the model. The path a
   part takes through them is the one of 0.2.0 (i parameter 00h, no block
   asked for again), and they have not been run on a part again.

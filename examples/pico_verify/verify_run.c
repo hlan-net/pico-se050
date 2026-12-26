@@ -13,6 +13,14 @@
 
 static verify_print out;
 
+/* Zero what was printed or compared, through a volatile pointer: a plain
+ * memset of memory that is not read again may be removed by the compiler. */
+static void forget(void *p, size_t n) {
+  volatile uint8_t *v = p;
+
+  while (n--) *v++ = 0;
+}
+
 static void hex(const uint8_t *b, size_t n) {
   for (size_t i = 0; i < n; i++) out(" %02x", b[i]);
 }
@@ -103,7 +111,7 @@ static int reads(struct se050_t1 *t, unsigned steps) {
       }
     }
     out("\n");
-    memset(data, 0, sizeof(data));
+    forget(data, sizeof(data));
     if (r == SE050_T1_ERR_OVERFLOW) continue; /* an object larger than SE050_RSP_MAX: the chip answered */
     if (fatal(t, r)) return -1;
   }
@@ -222,7 +230,7 @@ static int keys(struct se050_t1 *t) {
                                                                                   : "NOT the public key's X");
   }
   out("\n");
-  memset(secret, 0, sizeof(secret));
+  forget(secret, sizeof(secret));
   if (fatal(t, r) && r != SE050_ERR_FORMAT) return -1;
 
   r = se050_delete_object(t, VERIFY_KEY_ID, &sw);

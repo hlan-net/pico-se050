@@ -8,7 +8,7 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 ## [Unreleased]
 
 The interface is tidied for the key commands to come; an application of
-0.3.0 needs the three changes marked **Breaking**.
+0.3.0 needs the four changes marked **Breaking**.
 
 ### Changed
 
@@ -39,23 +39,13 @@ The interface is tidied for the key commands to come; an application of
 
 - `now_ms` in `struct i2c_bus`: an optional millisecond clock. A bus
   filled field by field with the rest zeroed needs no change. `port/pico`
-  sets it (time since boot).
+  sets it (time since boot), and `port/linux` (CLOCK_MONOTONIC).
 - `took_ms` in `struct se050_t1_stats`: the time a call took by that
   clock.
 - `se050_forget_answer`, and `SE050_BUFFER_SIZE`.
 - `src/se050_t1_internal.h` (not for applications): `se050_t1_exchange`,
   the transport's entry for the library's own files, which must send
   while a channel is attached.
-
-- `port/linux`: the bus over Linux's i2c-dev (`/dev/i2c-N`), for a
-  Raspberry Pi or any other board Linux runs on; CMake target
-  `pico_se050_i2c_linux`. Nothing in `src/` changed for it. It sets `now_ms`
-  (CLOCK_MONOTONIC).
-- `examples/linux_info`: `se050_info`, which runs the eight read-only
-  commands once on a Linux I2C bus and prints the answers (`-t`: every
-  block). `make linux` builds it.
-- `make test-linux`: the port and `se050_info` against the model, with
-  their ioctl calls redirected to it (`test/fake_i2cdev.h`).
 
 ### Removed
 
@@ -65,7 +55,7 @@ The interface is tidied for the key commands to come; an application of
 ### Known limitations
 
 - These changes are tested against the model and have not been run on a
-  part.
+  part; neither has the clock of `port/linux`.
 - The answer is zeroed in the library's buffers, not in the application's
   own copy, on the stack of the Platform SCP03 opening (the answers to
   SELECT and INITIALIZE UPDATE, which are not secret), or in whatever the
@@ -82,14 +72,11 @@ The interface is tidied for the key commands to come; an application of
 - The other limitations of 0.3.0 stand: published default keys, error
   status words not authenticated in the channel, no key commands, one
   part.
-- `port/linux` and `se050_info` are tested against the model only; they
-  have not been run on a part.
-
 
 ## [0.3.0] - 2026-12-24
 
 A command is never sent twice by `_once`, and the channel opens only on
-a part that reports what was seen.
+a part that reports what was seen. A second bus, for Linux.
 
 ### Changed
 
@@ -128,9 +115,19 @@ a part that reports what was seen.
   applications): the at-most-once path, in the clear and through a
   Platform SCP03 channel, for the first command that changes the chip
   ([#11](https://github.com/hlan-net/pico-se050/issues/11)).
+- `port/linux`: the bus over Linux's i2c-dev (`/dev/i2c-N`), for a
+  Raspberry Pi or any other board Linux runs on; CMake target
+  `pico_se050_i2c_linux`. Nothing in `src/` changed for it.
+- `examples/linux_info`: `se050_info`, which runs the eight read-only
+  commands once on a Linux I2C bus and prints the answers (`-t`: every
+  block). `make linux` builds it.
+- `make test-linux`: the port and `se050_info` against the model, with
+  their ioctl calls redirected to it (`test/fake_i2cdev.h`).
 
 ### Known limitations
 
+- `port/linux` and `se050_info` are tested against the model only; they
+  have not been run on a part.
 - The changes of this version are tested against the model. The path a
   part takes through them is the one of 0.2.0 (i parameter 00h, no block
   asked for again), and they have not been run on a part again.

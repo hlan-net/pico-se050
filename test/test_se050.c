@@ -2134,6 +2134,7 @@ static void test_buffer(void) {
     len = 9;
     check("... as without a transport", se050_last_answer(NULL, &len) == NULL && len == 0);
     se050_forget_answer(NULL);
+    se050_set_buffer(NULL, answer_buf, sizeof(answer_buf));
     se050_set_buffer(&t, answer_buf, sizeof(answer_buf));
     check("with a buffer the same command works",
           se050_get_version(&t, data, sizeof(data), &len, &sw) == SE050_T1_OK && len == 7);

@@ -197,6 +197,7 @@ const char *se050_strerror(int err) {
  * channel the answer arrives encrypted, up to SE050_SCP03_OVERHEAD bytes
  * longer, and is decrypted in place. */
 void se050_set_buffer(struct se050_t1 *t, uint8_t *buf, size_t cap) {
+  if (!t) return;
   t->answer = buf;
   t->answer_cap = buf ? cap : 0;
   t->answer_len = 0;

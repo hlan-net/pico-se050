@@ -31,6 +31,29 @@ as welcome as a first one: use the "Ran on a part" issue form.
 | `se050_check_object_exists` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
 | `se050_read_attributes` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same; only attributes without policy bytes seen |
 
+## Unverified commands
+
+In `src/se050_unverified.h`, built only with `SE050_UNVERIFIED`. What to
+look for on a part is in `docs/se050.md`, "Unverified commands".
+
+| Function | Changes the chip | Level | Part, applet | Since | Seen |
+|---|---|---|---|---|---|
+| `se050_read_object` | no | unverified | | Unreleased | |
+| `se050_read_unique_id` | no | unverified | | Unreleased | |
+| `se050_read_type` | no | unverified | | Unreleased | |
+| `se050_read_size` | no | unverified | | Unreleased | the sources disagree on the answer's length |
+| `se050_get_timestamp` | no | unverified | | Unreleased | |
+| `se050_p256_generate` | **yes**: creates a key pair | unverified | | Unreleased | |
+| `se050_p256_public_key` | no | unverified | | Unreleased | |
+| `se050_p256_sign` | uses a key | unverified | | Unreleased | not checked off the chip either: the model does no curve arithmetic |
+| `se050_p256_verify` | uses a key | unverified | | Unreleased | |
+| `se050_p256_ecdh` | uses a key | unverified | | Unreleased | |
+| `se050_delete_object` | **yes**: deletes an object | unverified | | Unreleased | |
+
+A sensible order on a part: the four that only read first; then
+generate, public key, sign, verify, ECDH and delete, with one identifier
+of your own, checking with `se050_check_object_exists` before and after.
+
 ## Platform SCP03
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
@@ -59,8 +82,13 @@ leave them out.
 
 ## Working through the list
 
-To verify a row: build the function into an image for your part, run it,
-and open a "Ran on a part" issue with the output. A pull request then
+To verify a row: run it on your part and open a "Ran on a part" issue
+with the output. `examples/pico_verify` does that for the unverified
+commands on a Pico and prints the report to paste: the commands that
+only read by default, and the key commands when built with
+`-DVERIFY_KEYS=ON` (that image generates a key pair, uses it and deletes
+it again; read the top of its `main.c` first). The release's files
+include both images, `pico_se050_verify` and `pico_se050_verify_keys`. A pull request then
 records what the chip answered in `docs/se050.md`, changes the row here
 to verified with the part, applet version and date, and, once every
 function of a group is verified, moves its declarations from

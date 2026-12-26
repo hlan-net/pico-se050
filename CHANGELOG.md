@@ -37,6 +37,34 @@ The interface is tidied for the key commands to come; an application of
 
 ### Added
 
+- **Unverified** commands, the first under the two levels of
+  `CONTRIBUTING.md`: `se050_read_object` (a whole object),
+  `se050_read_unique_id`, `se050_read_type`, `se050_read_size` and
+  `se050_get_timestamp`, in `src/se050_unverified.h`. All only read.
+  They are tested against the model and **have not run on a part**; they
+  are built only with `SE050_UNVERIFIED` (CMake
+  `PICO_SE050_UNVERIFIED=ON`, default OFF), and the default build is as
+  before. `docs/status.md` lists them, and `docs/se050.md`, "Unverified
+  commands", what to look for on a part.
+- **Unverified** key commands for an EC key pair on NIST P-256, in the
+  same header and behind the same switch: `se050_p256_generate` (the
+  chip makes the pair; the private key stays on it),
+  `se050_p256_public_key`, `se050_p256_sign` and `se050_p256_verify`
+  (ECDSA over a SHA-256 digest the caller computed), `se050_p256_ecdh`
+  and `se050_delete_object`. **They change the chip and have not run on
+  a part.** Each is put on the bus at most once
+  (`SE050_T1_ERR_UNKNOWN` when its fate is not known); generate and
+  delete take only identifiers from `00000001` to `7BFFFFFF` and send
+  nothing for the applet's or NXP's objects. The model's signatures and
+  secrets are made up, so the tests check bytes and rules, not
+  cryptography.
+- `examples/pico_verify`: runs the unverified commands on a part and
+  prints a report for the "Ran on a part" issue form. It only reads by
+  default; built with `-DVERIFY_KEYS=ON` it generates a key pair as
+  object `7B5E0500`, uses it and deletes it again, touching nothing if
+  that object exists. The release's files include both images
+  (`pico_se050_verify`, `pico_se050_verify_keys`). Its run is tested
+  against the model (`make test-verify`).
 - `now_ms` in `struct i2c_bus`: an optional millisecond clock. A bus
   filled field by field with the rest zeroed needs no change. `port/pico`
   sets it (time since boot), and `port/linux` (CLOCK_MONOTONIC).

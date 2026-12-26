@@ -33,7 +33,15 @@
  * 8 bytes) and EXTERNAL AUTHENTICATE (84 82 33 00 10 and 16 bytes); and,
  * while the channel is up, a command in it whose MAC verifies and whose
  * content in the clear is one of the commands above other than SELECT. The list is written here again, byte by byte, not
- * taken from se050_apdu.c. A test that sends another command on purpose
+ * taken from se050_apdu.c. The unverified commands (se050_unverified.h:
+ * ReadObject of a whole object, ReadType, ReadSize of any identifier, and
+ * GetTimestamp) are on the list only while the test sets `unverified`,
+ * as an application gets them only by defining SE050_UNVERIFIED; they are
+ * written again in fake_se050.c too, not taken from se050_unverified.c.
+ * So are the unverified key commands: WriteECKey generating a P-256 pair
+ * and DeleteSecureObject, both only for an identifier from 00000001h to
+ * 7BFFFFFFh, and ECDSASign, ECDSAVerify and ECDH with the bytes of
+ * se050_unverified.h. DeleteAll (80 04 00 2A) is on no list. A test that sends another command on purpose
  * sets any_apdu.
  */
 #ifndef FAKE_SE050_H
@@ -48,6 +56,7 @@
 
 #define FAKE_SE050_LOG 64
 #define FAKE_SE050_OBJECTS 300
+#define FAKE_SE050_KEYS 8
 
 struct fake_se050 {
   /* behaviour the test chooses */
@@ -93,6 +102,33 @@ struct fake_se050 {
   uint8_t attr_tag;          /* the tag of the ReadAttributes answer (0: 43h) */
   uint32_t sw_id;            /* if sw_id_sw is not 0: commands about this identifier get that status word */
   uint16_t sw_id_sw;
+  /* The unverified read commands (se050_unverified.h). What the model
+   * answers is written from the same sources as the code, and its choices
+   * where they say nothing are marked in fake_se050.c. */
+  bool unverified;           /* the test runs unverified commands: they may be sent (see above) */
+  uint32_t obj_id;           /* one object with contents, if obj_data is set: it must be among ids */
+  const uint8_t *obj_data;   /* ... what ReadObject answers for it */
+  size_t obj_len;            /* ... and its length, which ReadSize answers */
+  uint8_t obj_type;          /* ... its type for ReadType (0: 0Bh, a binary file) */
+  uint8_t obj_transient;     /* ... and its TransientIndicator (0: 01h, persistent) */
+  uint8_t unique_id[18];     /* ReadObject of 7FFF0206h */
+  uint8_t unique_id_len;     /* if not 0: that answer's length, not 18 */
+  uint8_t timestamp[12];     /* GetTimestamp */
+  uint8_t timestamp_len;     /* if not 0: that answer's length, not 12 */
+  uint8_t size_len;          /* bytes in ReadSize's answer (0: 2, as [P&T] reads; [NK] reads 8) */
+  bool type_no_42;           /* ReadType answers without tag 42h */
+  /* The unverified key commands. The model does no elliptic curve
+   * arithmetic: its public keys, signatures and shared secrets are made
+   * up from the identifier, the digest and the other key, the same way
+   * each time, so that a test can tell them apart and ECDSAVerify can say
+   * whether a signature is the one ECDSASign gave. */
+  uint32_t keys[FAKE_SE050_KEYS]; /* the key pairs generated, also among ids */
+  uint8_t key_gen[FAKE_SE050_KEYS]; /* how many times each was generated: a new pair differs */
+  unsigned nkeys;
+  uint8_t sig_len;           /* if not 0: ECDSASign answers a signature of this many bytes, not 70 */
+  uint8_t secret_len;        /* if not 0: ECDH answers a secret of this many bytes, not 32 */
+  uint8_t pub_first;         /* if not 0: the first byte of a public key ReadObject gives, not 04h */
+  bool extra_data;           /* WriteECKey and DeleteSecureObject answer with a TLV before the status word */
   unsigned mute_after;       /* if not 0: after taking this many commands it goes mute */
   uint32_t hold_cmd_ms;      /* after an I-block, no block can be read before this many ms of delays */
   uint32_t hold_wtx_ms;      /* after a WTX answer, likewise: the chip's processing time */
@@ -141,6 +177,8 @@ struct fake_se050 {
   unsigned apdus;
   unsigned unknown_apdus;          /* commands it does not know, answered 6D00 */
   unsigned curve_cmds, mem_cmds, idlist_cmds, exist_cmds, attr_cmds;
+  unsigned object_cmds, type_cmds, size_cmds, time_cmds; /* the unverified commands taken */
+  unsigned gen_cmds, sign_cmds, verify_cmds, ecdh_cmds, delete_cmds;
   unsigned forbidden;              /* blocks written to it that are not on the list of allowed ones */
   uint8_t forbidden_pcb;           /* the PCB of the last of them */
   unsigned midchain_i_blocks;      /* I-blocks that arrived while a chained answer was unfinished */

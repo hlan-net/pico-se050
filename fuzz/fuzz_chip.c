@@ -2,14 +2,15 @@
 /*
  * Fuzzing: the chip (or whatever sits on the bus in its place) answers
  * every read with bytes taken from the fuzzer's input, and every command
- * of se050_apdu.h is run against it. Whatever comes back, the library must
+ * of se050_apdu.h and se050_unverified.h is run against it. Whatever comes back, the library must
  * not read or write out of bounds, hang or crash. Then the same through a
  * Platform SCP03 opening and, should it get that far, the channel. Also
  * feeds the input to se050_parse_attributes and to se050_scp03_unwrap
  * directly.
  *
- *   clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
- *     -o build/fuzz_chip fuzz/fuzz_chip.c src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c
+ *   clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc -DSE050_UNVERIFIED \
+ *     -o build/fuzz_chip fuzz/fuzz_chip.c src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c \
+ *     src/se050_unverified.c
  *   build/fuzz_chip -max_total_time=60
  */
 #include <stdint.h>
@@ -17,6 +18,7 @@
 
 #include "se050_apdu.h"
 #include "se050_scp03.h"
+#include "se050_unverified.h"
 
 struct feed {
   const uint8_t *p;
@@ -89,6 +91,29 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   se050_read_id_list(&t, 0, ids, 16, &n, &more, &sw);
   se050_check_object_exists(&t, 0x7FFF0201, &res, &sw);
   se050_read_attributes(&t, 0x7FFF0201, buf, sizeof(buf), &len, &sw);
+  {
+    uint8_t big[SE050_RSP_MAX], uid[SE050_UNIQUE_ID_LEN], ts[SE050_TIMESTAMP_LEN], tr;
+    uint64_t size64;
+
+    se050_read_object(&t, 0x7FFF0201, big, sizeof(big), &len, &sw);
+    se050_read_object(&t, 0x7FFF0201, buf, 3, &len, &sw);
+    se050_read_unique_id(&t, uid, &sw);
+    se050_read_type(&t, 0x7FFF0201, &res, &tr, &sw);
+    se050_read_size(&t, 0x7FFF0201, &size64, &sw);
+    se050_get_timestamp(&t, ts, &sw);
+  }
+  {
+    /* the key commands: whatever is on the bus here is the fuzzer, not a chip */
+    static const uint8_t digest[SE050_P256_DIGEST_LEN] = {1, 2, 3};
+    uint8_t sig[SE050_P256_SIGNATURE_MAX], pub[SE050_P256_PUBLIC_LEN] = {0x04, 9, 9}, secret[SE050_P256_SECRET_LEN];
+
+    se050_p256_generate(&t, 0x00C0FFEE, &sw);
+    se050_p256_public_key(&t, 0x00C0FFEE, sig, &sw);
+    se050_p256_sign(&t, 0x00C0FFEE, digest, sig, sizeof(sig), &len, &sw);
+    se050_p256_verify(&t, 0x00C0FFEE, digest, sig, sizeof(sig), &res, &sw);
+    se050_p256_ecdh(&t, 0x00C0FFEE, pub, secret, &sw);
+    se050_delete_object(&t, 0x00C0FFEE, &sw);
+  }
   se050_t1_get_atr(&t, buf, sizeof(buf), &len);
 
   {
@@ -102,6 +127,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     se050_get_version(&t, buf, sizeof(buf), &len, &sw);
     se050_get_random(&t, buf, 16, &sw);
     se050_read_id_list(&t, 0, ids, 16, &n, &more, &sw);
+    se050_read_object(&t, 0x7FFF0201, buf, sizeof(buf), &len, &sw);
+    se050_read_type(&t, 0x7FFF0201, &res, &more, &sw);
+    {
+      static const uint8_t digest[SE050_P256_DIGEST_LEN] = {4, 5, 6};
+
+      se050_p256_sign(&t, 0x00C0FFEE, digest, buf, sizeof(buf), &len, &sw);
+    }
     se050_scp03_close(&t, &s);
 
     /* an answer in the channel, straight from the input */

@@ -51,7 +51,7 @@ body:
     attributes:
       label: What you ran
       description: Which example or commands, and whether through a Platform SCP03 channel.
-      placeholder: examples/pico_info, then examples/pico_scp03 with NXP's default keys.
+      placeholder: examples/pico_info, then examples/pico_scp03 with NXP's default keys. Or examples/pico_verify, with or without VERIFY_KEYS.
     validations:
       required: true
   - type: textarea

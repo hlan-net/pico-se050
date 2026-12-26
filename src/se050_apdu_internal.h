@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Not for applications: the path that commands which change the chip will
- * take, once one joins se050_apdu.c (CONTRIBUTING.md, "Commands that
- * change the chip"). Declared here, apart from se050_apdu.h, so that the
- * tests can reach it and the public header keeps only commands that read.
+ * take, once one joins the library (CONTRIBUTING.md, "Commands that
+ * change the chip"), and what se050_unverified.c shares with se050_apdu.c.
+ * Declared here, apart from se050_apdu.h, so that the tests can reach it
+ * and the public header keeps only commands that read.
  *
  * Like se050_t1_transceive_once, it sends whatever it is given; unlike it,
  * it sends through the Platform SCP03 channel when one is attached
@@ -33,5 +34,15 @@
  * SE050_ERR_SW in a channel, the caller reads the chip's state before
  * anything else, and does not simply send the command again. */
 int se050_exchange_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw);
+
+/* For se050_unverified.c: the same for a command that only reads, which
+ * the transport may send again as the protocol asks. The answer is left in
+ * the buffer in the same way. */
+int se050_exchange_read(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw);
+
+/* The TLV at buf[*pos] must have this tag: its value in *val and *val_len,
+ * and *pos moves past it. Any of the three length forms (one byte, 81h and
+ * one, 82h and two). SE050_ERR_FORMAT otherwise. */
+int se050_tlv_next(const uint8_t *buf, size_t len, size_t *pos, uint8_t tag, const uint8_t **val, size_t *val_len);
 
 #endif

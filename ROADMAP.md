@@ -11,13 +11,20 @@ for a run on a part.
 1.0.0 is the version that is enough for key wrapping by compartment: an
 application keeps its data in compartments, each encrypted under its own
 key, and stores those keys wrapped. The master keys that wrap them are
-created by the chip and never leave it, each has its own conditions of
-use, and everything the application relies on has run on a real part.
+kept by the chip and cannot be read out of it, each has its own
+conditions of use, and everything the application relies on has run on
+a real part.
+
+Whether the master keys are EC or AES keys is open. The applet generates
+EC keys itself, so such a key has never been outside the chip. It does
+not generate AES keys: the value of an AES key is written to the chip
+from outside (WriteSymmKey), so it has existed off the chip once.
 
 That takes:
 
-- **Keys.** EC P-256 and AES keys from creation to deletion, and
-  encrypting and decrypting other keys on the chip with an AES key.
+- **Keys.** EC P-256 keys generated on the chip and AES keys written
+  to it, each from creation to deletion, and wrapping and unwrapping
+  other keys with a key that stays on the chip.
 - **Conditions of use.** A policy given when a key is created (the
   applet fixes it at creation; it cannot be changed afterwards), and a
   key that can be used only in a session opened with a PIN.
@@ -37,7 +44,7 @@ joined.
 | Version | What it brings |
 |---|---|
 | 0.4.0 | What is on `main` now, run on a part: the tidied interface (the caller's answer buffer, a clock on the bus), the read commands, and the EC P-256 key commands (generate, public key, sign, verify, ECDH, delete). |
-| 0.5.0 | AES keys: create one on the chip, encrypt and decrypt with it, delete it. Policies given at creation, for AES and EC keys alike. |
+| 0.5.0 | AES keys: write one to the chip, encrypt and decrypt with it, delete it. Policies given at creation, for AES and EC keys alike. |
 | 0.6.0 | Sessions opened with a PIN, and keys whose policy asks for one. |
 | 0.7.0 | The application's own Platform SCP03 keys (PUT KEY). |
 | 1.0.0 | No new features: what is left of verifying, the documentation, a security review, and the interface declared stable. |

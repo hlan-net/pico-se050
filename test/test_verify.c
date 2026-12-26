@@ -20,6 +20,10 @@ static char report[32768];
 static size_t report_len;
 static int failures, checks;
 
+#if defined(__GNUC__)
+static int collect(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#endif
+
 static int collect(const char *fmt, ...) {
   va_list ap;
   int n;

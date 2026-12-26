@@ -2537,9 +2537,9 @@ static void test_unverified_keys(void) {
     check("keys: the model counts a delete of the applet's object as one that may not reach the chip",
           fake.forbidden == 1 && r == SE050_ERR_SW && fake.delete_cmds == 0);
     se050_cmd_p256_generate(0xF0000100, cmd);
-    r = se050_exchange_once(&t, cmd, 14, &dl, &sw);
+    (void) se050_exchange_once(&t, cmd, 14, &dl, &sw);
     check("keys: ... and generating over an object NXP provisioned", fake.forbidden == 2 && fake.gen_cmds == 0);
-    r = se050_exchange_once(&t, (const uint8_t[]){0x80, 0x04, 0x00, 0x2A, 0x00}, 5, &dl, &sw);
+    (void) se050_exchange_once(&t, (const uint8_t[]){0x80, 0x04, 0x00, 0x2A, 0x00}, 5, &dl, &sw);
     check("keys: ... and DeleteAll, which is on no list", fake.forbidden == 3 && fake.nids == 4);
     fake.forbidden = 0;    /* sent on purpose */
     fake.unknown_apdus = 0; /* and unknown to the model on purpose */
@@ -2705,6 +2705,7 @@ static void test_unverified_keys(void) {
   check("... six commands in the channel, each MAC good, the channel open, nothing forbidden",
         fake.scp_wrapped == 6 && fake.scp_mac_fails == 0 && scp.open && fake.forbidden == 0);
   r = se050_p256_generate(&t, KEY_ID, &sw);
+  check("keys: a pair again, in the channel", r == SE050_T1_OK);
   fake.r_instead = 1;
   fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0));
   writes = fake.i_blocks_in;

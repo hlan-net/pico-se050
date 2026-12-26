@@ -187,14 +187,15 @@ static uint32_t be32(const uint8_t *p) {
 }
 
 static bool policy_allowed(const uint8_t *p, size_t n) {
-  size_t i, k, any = 0;
+  size_t any = 0;
 
   if (n < 9 || n > 36 || n % 9 != 0) return false;
-  for (i = 0; i < n; i += 9) {
-    uint32_t user = be32(p + i + 1), bits = be32(p + i + 5);
+  for (size_t i = 0; i < n; i += 9) {
+    uint32_t user = be32(p + i + 1);
+    uint32_t bits = be32(p + i + 5);
 
     if (p[i] != 0x08 || bits == 0 || (bits & ~POLICY_BITS) != 0) return false;
-    for (k = 0; k < i; k += 9)
+    for (size_t k = 0; k < i; k += 9)
       if (be32(p + k + 1) == user) return false;
     if (user == 0) {
       if (!(bits & POLICY_DELETE)) return false;
@@ -492,10 +493,8 @@ static void key_signature(const struct fake_se050 *f, int k, const uint8_t diges
  * names 6986 "command not allowed"; the sources do not say which status
  * word a policy's refusal is). */
 static bool key_may(const struct fake_se050 *f, int k, uint32_t bit) {
-  size_t i;
-
   if (f->key_policy_len[k] == 0) return true;
-  for (i = 0; i < f->key_policy_len[k]; i += 9)
+  for (size_t i = 0; i < f->key_policy_len[k]; i += 9)
     if (be32(f->key_policy[k] + i + 1) == 0) return (be32(f->key_policy[k] + i + 5) & bit) != 0;
   return false;
 }
@@ -528,9 +527,13 @@ static size_t unverified_key(struct fake_se050 *f, const uint8_t *c, size_t len,
   int kind = unverified_key_kind(c, len), k;
   /* the access rule each kind needs: generating again, signing, verifying, key agreement, deleting */
   static const uint32_t needs[6] = {0, 0x00080000, 0x10000000, 0x08000000, 0x04000000, POLICY_DELETE};
-  uint32_t id = id_at(c + (kind == 4 ? 9 : kind == 6 ? 9 + (size_t) c[6] : 7));
+  /* where the identifier is: after an extended Lc for ECDH, after the policy set for kind 6 */
+  size_t id_pos = kind == 4 ? 9 : 7;
+  uint32_t id;
   size_t i = 0, n;
 
+  if (kind == 6) id_pos = 9 + (size_t) c[6];
+  id = id_at(c + id_pos);
   if (kind == 1) f->gen_cmds++;
   if (kind == 6) f->policy_cmds++;
   if (kind == 2) f->sign_cmds++;

@@ -251,6 +251,102 @@ static int keys(struct se050_t1 *t) {
   return ret;
 }
 
+/* What the report says about a shared secret with the base point. */
+static const char *secret_note(bool have_pub, const uint8_t *secret, const uint8_t *pub) {
+  if (!have_pub) return "not compared";
+  if (!memcmp(secret, pub + 1, SE050_P256_SECRET_LEN)) return "equal to the public key's X, as expected";
+  return "NOT the public key's X";
+}
+
+/* Nothing is under the key's identifier: true. Otherwise the run must not
+ * touch what is there. */
+static bool absent_before(struct se050_t1 *t) {
+  uint8_t exists;
+
+  if (state(t, "CheckObjectExists before", &exists)) return false;
+  if (exists == SE050_RESULT_FAILURE) return true;
+  out("the object is there already, or the chip did not say: nothing is generated and nothing deleted\n");
+  out("if an earlier run of this example left it, build with -DVERIFY_CLEANUP=ON to delete it\n");
+  return false;
+}
+
+/* Delete the pair and see that it is gone. */
+static int delete_pair(struct se050_t1 *t, const char *what) {
+  uint8_t exists;
+  uint16_t sw;
+  int r = se050_delete_object(t, VERIFY_KEY_ID, &sw);
+
+  line(t, what, r, sw);
+  out("\n");
+  if (fatal(t, r)) {
+    out("not sent again. Run once more after a power cycle: the first lines then say whether the object exists\n");
+    return -1;
+  }
+  if (state(t, "CheckObjectExists after deleting", &exists)) return -1;
+  if (exists != SE050_RESULT_FAILURE) {
+    out("THE KEY PAIR %08lx IS STILL ON THE CHIP\n", (unsigned long) VERIFY_KEY_ID);
+    return -1;
+  }
+  return 0;
+}
+
+/* The attributes of the pair, and the policy bytes in them. -1 if the
+ * run must end. */
+static int policy_attributes(struct se050_t1 *t) {
+  uint8_t attr[96];
+  struct se050_attributes a;
+  size_t len;
+  uint16_t sw;
+  int r = se050_read_attributes(t, VERIFY_KEY_ID, attr, sizeof(attr), &len, &sw);
+
+  if (line(t, "ReadAttributes", r, sw)) {
+    out(": %u bytes:", (unsigned) len);
+    hex(attr, len);
+    if (se050_parse_attributes(attr, len, &a) == SE050_T1_OK) {
+      out("\n  type %02x, origin %02x, policy bytes (%u):", a.type, a.origin, (unsigned) a.policy_len);
+      hex(a.policy, a.policy_len);
+    }
+  }
+  out("\n");
+  return fatal(t, r) && r != SE050_ERR_FORMAT && r != SE050_T1_ERR_OVERFLOW ? -1 : 0;
+}
+
+/* What the set allows (the public key read, ECDH) and what it does not
+ * (signing). -1 if the run must end; *held false if the chip signed. */
+static int policy_use(struct se050_t1 *t, bool *held) {
+  uint8_t pub[SE050_P256_PUBLIC_LEN];
+  uint8_t sig[SE050_P256_SIGNATURE_MAX];
+  uint8_t secret[SE050_P256_SECRET_LEN];
+  bool have_pub = false;
+  size_t n = 0;
+  uint16_t sw;
+  int r = se050_p256_public_key(t, VERIFY_KEY_ID, pub, &sw);
+
+  if (line(t, "ReadObject (public key; the set allows it)", r, sw)) {
+    have_pub = true;
+    out(":");
+    hex(pub, sizeof(pub));
+  }
+  out("\n");
+  if (fatal(t, r) && r != SE050_ERR_FORMAT) return -1;
+
+  r = se050_p256_ecdh(t, VERIFY_KEY_ID, base_point, secret, &sw);
+  if (line(t, "ECDH with the base point (the set allows it)", r, sw)) out(": 32 bytes, %s", secret_note(have_pub, secret, pub));
+  out("\n");
+  forget(secret, sizeof(secret));
+  if (fatal(t, r) && r != SE050_ERR_FORMAT) return -1;
+
+  r = se050_p256_sign(t, VERIFY_KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  if (line(t, "ECDSASign (the set does NOT allow it)", r, sw)) {
+    out(": THE CHIP SIGNED, %u bytes: the policy did not hold", (unsigned) n);
+    *held = false;
+  } else if (r == SE050_ERR_SW) {
+    out(": refused, as expected");
+  }
+  out("\n");
+  return fatal(t, r) && r != SE050_ERR_FORMAT ? -1 : 0;
+}
+
 /* A pair made with a policy set: key agreement, reading and deleting
  * for all other users, and nothing else. What the run shows: that the
  * chip takes the set, where the attributes keep it, that what the set
@@ -259,21 +355,16 @@ static int keys(struct se050_t1 *t) {
 static int policy(struct se050_t1 *t) {
   static const struct se050_policy_rule rules[] = {
       {SE050_USER_ANY, SE050_ALLOW_KA | SE050_ALLOW_READ | SE050_ALLOW_DELETE}};
-  uint8_t pub[SE050_P256_PUBLIC_LEN], sig[SE050_P256_SIGNATURE_MAX], secret[SE050_P256_SECRET_LEN];
-  uint8_t set[SE050_POLICY_MAX], cmd[SE050_CMD_P256_GENERATE_POLICY_MAX], attr[96], exists;
-  struct se050_attributes a;
-  bool have_pub = false;
-  size_t n = 0, len;
+  uint8_t set[SE050_POLICY_MAX];
+  uint8_t cmd[SE050_CMD_P256_GENERATE_POLICY_MAX];
+  uint8_t exists;
+  bool held = true;
+  size_t len;
   uint16_t sw;
-  int r, ret = 0;
+  int r;
 
   out("\n[policy] a key pair with a policy set as object %08lx: THIS CHANGES THE CHIP\n", (unsigned long) VERIFY_KEY_ID);
-  if (state(t, "CheckObjectExists before", &exists)) return -1;
-  if (exists != SE050_RESULT_FAILURE) {
-    out("the object is there already, or the chip did not say: nothing is generated and nothing deleted\n");
-    out("if an earlier run of this example left it, build with -DVERIFY_CLEANUP=ON to delete it\n");
-    return -1;
-  }
+  if (!absent_before(t)) return -1;
   if (se050_policy_encode(rules, 1, SE050_RULES_P256, set, &len) != SE050_T1_OK) return -1;
   out("policy set (all other users: key agreement, read, delete):");
   hex(set, len);
@@ -297,59 +388,9 @@ static int policy(struct se050_t1 *t) {
   /* From here the pair exists, and the run ends by deleting it unless the
    * transport fails. */
   if (state(t, "CheckObjectExists after generating", &exists)) return -1;
-  r = se050_read_attributes(t, VERIFY_KEY_ID, attr, sizeof(attr), &len, &sw);
-  if (line(t, "ReadAttributes", r, sw)) {
-    out(": %u bytes:", (unsigned) len);
-    hex(attr, len);
-    if (se050_parse_attributes(attr, len, &a) == SE050_T1_OK) {
-      out("\n  type %02x, origin %02x, policy bytes (%u):", a.type, a.origin, (unsigned) a.policy_len);
-      hex(a.policy, a.policy_len);
-    }
-  }
-  out("\n");
-  if (fatal(t, r) && r != SE050_ERR_FORMAT && r != SE050_T1_ERR_OVERFLOW) return -1;
-
-  r = se050_p256_public_key(t, VERIFY_KEY_ID, pub, &sw);
-  if (line(t, "ReadObject (public key; the set allows it)", r, sw)) {
-    have_pub = true;
-    out(":");
-    hex(pub, sizeof(pub));
-  }
-  out("\n");
-  if (fatal(t, r) && r != SE050_ERR_FORMAT) return -1;
-
-  r = se050_p256_ecdh(t, VERIFY_KEY_ID, base_point, secret, &sw);
-  if (line(t, "ECDH with the base point (the set allows it)", r, sw)) {
-    out(": 32 bytes, %s", !have_pub ? "not compared" : !memcmp(secret, pub + 1, 32) ? "equal to the public key's X, as expected"
-                                                                                  : "NOT the public key's X");
-  }
-  out("\n");
-  forget(secret, sizeof(secret));
-  if (fatal(t, r) && r != SE050_ERR_FORMAT) return -1;
-
-  r = se050_p256_sign(t, VERIFY_KEY_ID, digest, sig, sizeof(sig), &n, &sw);
-  if (line(t, "ECDSASign (the set does NOT allow it)", r, sw)) {
-    out(": THE CHIP SIGNED, %u bytes: the policy did not hold", (unsigned) n);
-    ret = -1;
-  } else if (r == SE050_ERR_SW) {
-    out(": refused, as expected");
-  }
-  out("\n");
-  if (fatal(t, r) && r != SE050_ERR_FORMAT) return -1;
-
-  r = se050_delete_object(t, VERIFY_KEY_ID, &sw);
-  line(t, "DeleteSecureObject (the set allows it)", r, sw);
-  out("\n");
-  if (fatal(t, r)) {
-    out("not sent again. Run once more after a power cycle: the first lines then say whether the object exists\n");
-    return -1;
-  }
-  if (state(t, "CheckObjectExists after deleting", &exists)) return -1;
-  if (exists != SE050_RESULT_FAILURE) {
-    out("THE KEY PAIR %08lx IS STILL ON THE CHIP\n", (unsigned long) VERIFY_KEY_ID);
-    ret = -1;
-  }
-  return ret;
+  if (policy_attributes(t) || policy_use(t, &held)) return -1;
+  if (delete_pair(t, "DeleteSecureObject (the set allows it)")) return -1;
+  return held ? 0 : -1;
 }
 
 /* A run that stopped between generating and deleting left the pair on the

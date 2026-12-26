@@ -462,15 +462,15 @@ static const uint8_t head_write_ec[4] = {0x80, 0x01, 0x61, 0x00};
 
 int se050_policy_encode(const struct se050_policy_rule *rules, size_t n, uint32_t applicable,
                         uint8_t out[SE050_POLICY_MAX], size_t *len) {
-  size_t i, k, any = 0;
+  size_t any = 0;
 
   *len = 0;
   if (!rules || n < 1 || n > SE050_POLICY_RULES_MAX) return SE050_T1_ERR_ARG;
   /* never, whatever the caller says the class has */
   applicable &= SE050_RULES_P256;
-  for (i = 0; i < n; i++) {
+  for (size_t i = 0; i < n; i++) {
     if (rules[i].allow == 0 || (rules[i].allow & ~applicable) != 0) return SE050_T1_ERR_ARG;
-    for (k = 0; k < i; k++)
+    for (size_t k = 0; k < i; k++)
       if (rules[k].user == rules[i].user) return SE050_T1_ERR_ARG;
     if (rules[i].user == SE050_USER_ANY) {
       /* the rule that keeps the object deletable */
@@ -479,7 +479,7 @@ int se050_policy_encode(const struct se050_policy_rule *rules, size_t n, uint32_
     }
   }
   if (any != 1) return SE050_T1_ERR_ARG;
-  for (i = 0; i < n; i++) {
+  for (size_t i = 0; i < n; i++) {
     out[9 * i] = 0x08;
     put_id(out + 9 * i + 1, rules[i].user);
     put_id(out + 9 * i + 5, rules[i].allow);
@@ -517,8 +517,10 @@ size_t se050_cmd_p256_generate_policy(uint32_t id, const uint8_t *policy, size_t
 
 int se050_p256_generate_with_policy(struct se050_t1 *t, uint32_t id, const struct se050_policy_rule *rules, size_t n,
                                     uint16_t *sw) {
-  uint8_t cmd[SE050_CMD_P256_GENERATE_POLICY_MAX], policy[SE050_POLICY_MAX];
-  size_t policy_len, cmd_len;
+  uint8_t cmd[SE050_CMD_P256_GENERATE_POLICY_MAX];
+  uint8_t policy[SE050_POLICY_MAX];
+  size_t policy_len;
+  size_t cmd_len;
 
   *sw = 0;
   if (!user_id(id)) return SE050_T1_ERR_ARG;

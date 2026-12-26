@@ -81,6 +81,7 @@ static int reads(struct se050_t1 *t, unsigned steps) {
       out(", not shown");
     }
   }
+  forget(uid, sizeof(uid));
   out("\n");
   if (fatal(t, r)) return -1;
 
@@ -97,7 +98,7 @@ static int reads(struct se050_t1 *t, unsigned steps) {
     out("\n");
     if (fatal(t, r)) return -1;
     r = se050_read_size(t, ids[i], &size, &sw);
-    if (line(t, "  ReadSize", r, sw)) out(": %lu", (unsigned long) size);
+    if (line(t, "  ReadSize", r, sw)) out(": %llu", (unsigned long long) size);
     out("\n");
     if (fatal(t, r)) return -1;
     r = se050_read_object(t, ids[i], data, sizeof(data), &len, &sw);

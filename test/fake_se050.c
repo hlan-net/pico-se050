@@ -168,8 +168,55 @@ static bool user_range(const uint8_t *p) {
   return id >= 0x00000001 && id <= 0x7BFFFFFF;
 }
 
-/* 0 if c is none of them; otherwise 1 generate, 2 sign, 3 verify, 4 ECDH, 5 delete. */
+/* WriteECKey generating a P-256 pair with a policy set: 80 01 61 00, Lc,
+ * 11 and the set, 41 04 and the identifier, 42 01 03. The set as this
+ * library may send it to a real chip, written here again from AN12413
+ * (tables 8 to 11) and the two implementations: one to four policies of
+ * 08h, a user and four bytes of access rules; of the rules only ALLOW_SIGN
+ * (10000000h), ALLOW_VERIFY (08000000h), ALLOW_KA (04000000h), ALLOW_READ
+ * (00200000h), ALLOW_WRITE (00100000h), ALLOW_GEN (00080000h) and
+ * ALLOW_DELETE (00040000h), and at least one; no user twice; and user
+ * 00000000h, all other users, there exactly once WITH ALLOW_DELETE, so
+ * that what is made can be deleted again. FORBID_ALL, REQUIRE_SM,
+ * REQUIRE_PCR_VALUE and every other bit are on no list. */
+#define POLICY_BITS 0x1C3C0000u
+#define POLICY_DELETE 0x00040000u
+
+static uint32_t be32(const uint8_t *p) {
+  return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
+}
+
+static bool policy_allowed(const uint8_t *p, size_t n) {
+  size_t i, k, any = 0;
+
+  if (n < 9 || n > 36 || n % 9 != 0) return false;
+  for (i = 0; i < n; i += 9) {
+    uint32_t user = be32(p + i + 1), bits = be32(p + i + 5);
+
+    if (p[i] != 0x08 || bits == 0 || (bits & ~POLICY_BITS) != 0) return false;
+    for (k = 0; k < i; k += 9)
+      if (be32(p + k + 1) == user) return false;
+    if (user == 0) {
+      if (!(bits & POLICY_DELETE)) return false;
+      any++;
+    }
+  }
+  return any == 1;
+}
+
+static bool is_generate_with_policy(const uint8_t *c, size_t n) {
+  size_t pl;
+
+  if (n < 25 || n > 52 || memcmp(c, key_gen_head, 4) != 0 || c[4] != n - 5 || c[5] != 0x11) return false;
+  pl = c[6];
+  if (n != 16 + pl || !policy_allowed(c + 7, pl)) return false;
+  return c[7 + pl] == 0x41 && c[8 + pl] == 0x04 && user_range(c + 9 + pl) && !memcmp(c + 13 + pl, key_gen_tail, 3);
+}
+
+/* 0 if c is none of them; otherwise 1 generate, 2 sign, 3 verify, 4 ECDH,
+ * 5 delete, 6 generate with a policy. */
 static int unverified_key_kind(const uint8_t *c, size_t n) {
+  if (is_generate_with_policy(c, n)) return 6;
   if (n == 14 && !memcmp(c, key_gen_head, 7) && !memcmp(c + 11, key_gen_tail, 3) && user_range(c + 7)) return 1;
   if (n == 48 && !memcmp(c, key_sign_head, 7) && !memcmp(c + 11, key_algo_digest, 5)) return 2;
   if (n >= 58 && n <= 122 && !memcmp(c, key_verify_head, 4) && c[4] == n - 5 && c[5] == 0x41 && c[6] == 0x04 &&
@@ -438,6 +485,21 @@ static void key_signature(const struct fake_se050 *f, int k, const uint8_t diges
   sig[38] = (uint8_t) ((sig[38] & 0x7F) | 0x01);
 }
 
+/* The rule of the policy set that holds for a command outside a session:
+ * the one for all other users. This model opens no session. With no
+ * policy set the default applies, and everything is allowed. A command
+ * the rule does not allow is answered 6986: this model's choice ([P&T]
+ * names 6986 "command not allowed"; the sources do not say which status
+ * word a policy's refusal is). */
+static bool key_may(const struct fake_se050 *f, int k, uint32_t bit) {
+  size_t i;
+
+  if (f->key_policy_len[k] == 0) return true;
+  for (i = 0; i < f->key_policy_len[k]; i += 9)
+    if (be32(f->key_policy[k] + i + 1) == 0) return (be32(f->key_policy[k] + i + 5) & bit) != 0;
+  return false;
+}
+
 static void forget_id(struct fake_se050 *f, uint32_t id) {
   unsigned i;
   int k = key_index(f, id);
@@ -451,6 +513,8 @@ static void forget_id(struct fake_se050 *f, uint32_t id) {
   if (k >= 0) {
     memmove(f->keys + k, f->keys + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->keys[0]));
     memmove(f->key_gen + k, f->key_gen + k + 1, f->nkeys - (unsigned) k - 1);
+    memmove(f->key_policy + k, f->key_policy + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->key_policy[0]));
+    memmove(f->key_policy_len + k, f->key_policy_len + k + 1, f->nkeys - (unsigned) k - 1);
     f->nkeys--;
   }
 }
@@ -462,10 +526,13 @@ static void forget_id(struct fake_se050 *f, uint32_t id) {
  * that is not there, 6985. */
 static size_t unverified_key(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
   int kind = unverified_key_kind(c, len), k;
-  uint32_t id = id_at(c + (kind == 4 ? 9 : 7));
+  /* the access rule each kind needs: generating again, signing, verifying, key agreement, deleting */
+  static const uint32_t needs[6] = {0, 0x00080000, 0x10000000, 0x08000000, 0x04000000, POLICY_DELETE};
+  uint32_t id = id_at(c + (kind == 4 ? 9 : kind == 6 ? 9 + (size_t) c[6] : 7));
   size_t i = 0, n;
 
   if (kind == 1) f->gen_cmds++;
+  if (kind == 6) f->policy_cmds++;
   if (kind == 2) f->sign_cmds++;
   if (kind == 3) f->verify_cmds++;
   if (kind == 4) f->ecdh_cmds++;
@@ -475,7 +542,17 @@ static size_t unverified_key(struct fake_se050 *f, const uint8_t *c, size_t len,
     return 0;
   }
   k = key_index(f, id);
-  if (kind == 1) {
+  if (kind != 6 && k >= 0 && !key_may(f, k, needs[kind])) {
+    *sw = 0x6986;
+    return 0;
+  }
+  if (kind == 6 && holds(f, id)) {
+    /* A policy for an identifier in use: AN12413 takes one only for a new
+     * object and does not say what is answered. This model's choice. */
+    *sw = 0x6985;
+    return 0;
+  }
+  if (kind == 1 || kind == 6) {
     if (k >= 0) {
       f->key_gen[k]++;
     } else if (holds(f, id)) {
@@ -486,6 +563,11 @@ static size_t unverified_key(struct fake_se050 *f, const uint8_t *c, size_t len,
       return 0;
     } else {
       f->keys[f->nkeys] = id;
+      f->key_policy_len[f->nkeys] = 0;
+      if (kind == 6) {
+        f->key_policy_len[f->nkeys] = c[6];
+        memcpy(f->key_policy[f->nkeys], c + 7, c[6]);
+      }
       f->key_gen[f->nkeys++] = 1;
       f->ids[f->nids++] = id;
     }
@@ -496,7 +578,7 @@ static size_t unverified_key(struct fake_se050 *f, const uint8_t *c, size_t len,
     }
     forget_id(f, id);
   }
-  if (kind == 1 || kind == 5) {
+  if (kind == 1 || kind == 5 || kind == 6) {
     if (f->extra_data) {
       i = put_tlv41(f, p, 1);
       p[i++] = 0x01;
@@ -576,7 +658,11 @@ static size_t unverified_read(struct fake_se050 *f, const uint8_t *c, size_t len
     if (own) {
       d = f->obj_data;
       n = f->obj_len;
-    } else if (k >= 0) { /* a key pair: its public key */
+    } else if (k >= 0) { /* a key pair: its public key, if the policy lets it be read */
+      if (!key_may(f, k, 0x00200000)) {
+        *sw = 0x6986;
+        return 0;
+      }
       key_public(f, k, pub);
       if (f->pub_first) pub[0] = f->pub_first;
       i = put_tlv41(f, p, sizeof(pub));
@@ -672,6 +758,28 @@ static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_
     if (!holds(f, id)) {
       *sw = 0x6985; /* this model's choice: the sources do not say */
       return 0;
+    }
+    if (key_index(f, id) >= 0) {
+      /* A key pair of this model: identifier, type 29h, not an
+       * authentication object, 2 + 4 + 2 bytes of 0, the policy set it was
+       * made with (none: no bytes, as the part's objects had none), origin
+       * internal, version 1. Where the stored policy sits and that it is
+       * stored as sent are [NK]'s layout and this model's guess. */
+      int kk = key_index(f, id);
+      size_t pl = f->key_policy_len[kk];
+
+      i = put_tlv(f, f->attr_tag ? f->attr_tag : 0x43, p, 19 + pl);
+      memcpy(p + i, c + 7, 4);
+      i += 4;
+      p[i++] = 0x29;
+      p[i++] = 0x01;
+      memset(p + i, 0, 8);
+      i += 8;
+      memcpy(p + i, f->key_policy[kk], pl);
+      i += pl;
+      p[i++] = 0x02;
+      memcpy(p + i, ((const uint8_t[]){0, 0, 0, 1}), 4);
+      return i + 4;
     }
     /* Laid out as se050_apdu.h has it, made up: identifier, type 0Bh, not an
      * authentication object, 2 + 4 + 2 bytes of 0, nine arbitrary

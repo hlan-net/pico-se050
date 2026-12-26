@@ -1,11 +1,12 @@
 # Example: run the UNVERIFIED commands of pico-se050 on an SE050 over I2C1
 # (GPIO2 SDA, GPIO3 SCL) and print a report on USB serial, for the "Ran on
-# a part" issue form. Reads only, unless VERIFY_KEYS is ON: then it
-# generates, uses and deletes a key pair, which CHANGES THE CHIP. See
-# main.c.
+# a part" issue form. Reads only, unless VERIFY_KEYS or VERIFY_POLICY is
+# ON: then it generates, uses and deletes a key pair, which CHANGES THE
+# CHIP. See main.c.
 #
 #   cmake -S examples/pico_verify -B build-verify -DPICO_BOARD=pico2
 #   cmake -S examples/pico_verify -B build-verify -DPICO_BOARD=pico2 -DVERIFY_KEYS=ON
+#   cmake -S examples/pico_verify -B build-verify -DPICO_BOARD=pico2 -DVERIFY_POLICY=ON
 #   cmake --build build-verify
 cmake_minimum_required(VERSION 3.13)
 include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
@@ -13,6 +14,7 @@ project(pico_se050_verify C CXX ASM)
 pico_sdk_init()
 
 option(VERIFY_KEYS "Also generate, use and delete a key pair: CHANGES THE CHIP" OFF)
+option(VERIFY_POLICY "Also generate a key pair with a policy set, try it and delete it: CHANGES THE CHIP" OFF)
 option(VERIFY_CLEANUP "Delete the example's key pair if an earlier run left it: CHANGES THE CHIP" OFF)
 option(VERIFY_SHOW_IDENTITY "Print the unique identifier and the contents of objects, which name the part" OFF)
 
@@ -27,6 +29,10 @@ set(_steps "VERIFY_READS")
 if(VERIFY_KEYS)
   string(APPEND _steps "|VERIFY_KEYS")
   message(STATUS "pico_se050_verify: with VERIFY_KEYS, the image CHANGES THE CHIP")
+endif()
+if(VERIFY_POLICY)
+  string(APPEND _steps "|VERIFY_POLICY")
+  message(STATUS "pico_se050_verify: with VERIFY_POLICY, the image CHANGES THE CHIP")
 endif()
 if(VERIFY_CLEANUP)
   string(APPEND _steps "|VERIFY_CLEANUP")

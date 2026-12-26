@@ -74,6 +74,22 @@ The interface is tidied for the key commands to come; an application of
 - `src/se050_t1_internal.h` (not for applications): `se050_t1_exchange`,
   the transport's entry for the library's own files, which must send
   while a channel is attached.
+- **Unverified**: policies, the rules for an object's use, and
+  `se050_p256_generate_with_policy`, which has the chip generate an EC
+  key pair on NIST P-256 with a policy set (`src/se050_unverified.h`,
+  `SE050_ALLOW_*`, `se050_policy_encode`). A policy set is given when
+  the object is created and stays with it for good. **Not run on a
+  part**, and written from NXP's AN12413 for the SE050, not the SE050E.
+  The library sends only a set that leaves the object deletable by
+  anyone, and never `REQUIRE_SM`, `REQUIRE_PCR_VALUE` or `FORBID_ALL`:
+  what could not be undone on the part waits for a run on one.
+  `examples/pico_verify` built with `-DVERIFY_POLICY=ON` generates such
+  a pair, tries what the set allows and what it does not, and deletes
+  it; the image is `pico_se050_verify_policy`. `docs/se050.md`,
+  "Policies", has the bytes and what to look for, and "A key that
+  guards other keys" how a pair made in the chip keeps secrets stored
+  outside it. The chip does not generate AES keys, so there is no
+  command for them.
 
 ### Removed
 

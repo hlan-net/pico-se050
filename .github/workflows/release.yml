@@ -128,6 +128,8 @@ jobs:
           test -s out/pico_se050_verify-pico2.uf2
           test -s out/pico_se050_verify_keys-pico.uf2
           test -s out/pico_se050_verify_keys-pico2.uf2
+          test -s out/pico_se050_verify_policy-pico.uf2
+          test -s out/pico_se050_verify_policy-pico2.uf2
           git archive --format=tar.gz --prefix="pico-se050-$VERSION/" \
             -o "out/pico-se050-$VERSION.tar.gz" HEAD
           (cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)

@@ -133,6 +133,13 @@ jobs:
             cmake --build build-pico_verify_keys-$b -j4
             cp build-pico_verify_keys-$b/pico_se050_verify.uf2 out/pico_se050_verify_keys-$b.uf2
           done
+          # ... and as the image that generates a key pair with a policy
+          # set, tries it and deletes it.
+          for b in pico pico2; do
+            cmake -S examples/pico_verify -B build-pico_verify_policy-$b -DPICO_BOARD=$b -DVERIFY_POLICY=ON
+            cmake --build build-pico_verify_policy-$b -j4
+            cp build-pico_verify_policy-$b/pico_se050_verify.uf2 out/pico_se050_verify_policy-$b.uf2
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uf2

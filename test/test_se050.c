@@ -2717,6 +2717,204 @@ static void test_unverified_keys(void) {
   se050_scp03_close(&t, &scp);
 }
 
+/* ---- policies: the rules a key pair is made with ---------------------- */
+
+static void test_policies(void) {
+  static const struct se050_policy_rule guard[] = {{SE050_USER_ANY, SE050_ALLOW_KA | SE050_ALLOW_READ | SE050_ALLOW_DELETE}};
+  static const uint8_t guard_bytes[9] = {0x08, 0x00, 0x00, 0x00, 0x00, 0x04, 0x24, 0x00, 0x00};
+  static const uint8_t guard_cmd[25] = {0x80, 0x01, 0x61, 0x00, 0x14, 0x11, 0x09, 0x08, 0x00, 0x00, 0x00, 0x00, 0x04,
+                                        0x24, 0x00, 0x00, 0x41, 0x04, 0x00, 0xC0, 0xFF, 0xEE, 0x42, 0x01, 0x03};
+  static const uint32_t not_users[] = {0x00000000, 0x7C000000, 0x7FFF0201, 0xF0000100, 0xFFFFFFFF};
+  struct se050_policy_rule rules[SE050_POLICY_RULES_MAX + 1];
+  struct se050_attributes attr;
+  uint8_t pol[SE050_POLICY_MAX + 9], cmd[SE050_CMD_P256_GENERATE_POLICY_MAX + 9], digest[32], sig[SE050_P256_SIGNATURE_MAX];
+  uint8_t pub[65], peer[65], secret[32], a[64], result;
+  size_t n, i, len;
+  uint16_t sw;
+  unsigned writes, bit;
+  int ok, r;
+
+  for (i = 0; i < 32; i++) digest[i] = (uint8_t) (0xD0 + i);
+  peer[0] = 0x04;
+  for (i = 1; i < 65; i++) peer[i] = (uint8_t) (0x11 * i);
+  for (i = 0; i < 70; i++) sig[i] = (uint8_t) (0x30 + i);
+
+  /* the bytes of a policy set */
+  rules[0] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_DELETE};
+  r = se050_policy_encode(rules, 1, SE050_RULES_P256, pol, &n);
+  check("policy: all other users may delete is 08 00000000 00040000, as [NK]'s own test has it",
+        r == SE050_T1_OK && n == 9 && !memcmp(pol, ((const uint8_t[]){0x08, 0, 0, 0, 0, 0x00, 0x04, 0x00, 0x00}), 9));
+  r = se050_policy_encode(guard, 1, SE050_RULES_P256, pol, &n);
+  check("policy: key agreement, read and delete for all other users is 08 00000000 04240000",
+        r == SE050_T1_OK && n == 9 && !memcmp(pol, guard_bytes, 9));
+  rules[0] = (struct se050_policy_rule){0x7B000001, SE050_ALLOW_SIGN | SE050_ALLOW_VERIFY};
+  rules[1] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_DELETE | SE050_ALLOW_GEN | SE050_ALLOW_WRITE};
+  r = se050_policy_encode(rules, 2, SE050_RULES_P256, pol, &n);
+  check("policy: two rules, in the caller's order: 08 7B000001 18000000 08 00000000 001C0000",
+        r == SE050_T1_OK && n == 18 &&
+            !memcmp(pol, ((const uint8_t[]){0x08, 0x7B, 0, 0, 0x01, 0x18, 0, 0, 0, 0x08, 0, 0, 0, 0, 0x00, 0x1C, 0, 0}), 18));
+  check("policy: the rules with a name are exactly 1C3C0000h", SE050_RULES_P256 == 0x1C3C0000u);
+
+  /* what is refused: nothing that could not be undone */
+  rules[0] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_KA | SE050_ALLOW_SIGN};
+  r = se050_policy_encode(rules, 1, SE050_RULES_P256, pol, &n);
+  check("policy: a set in which all other users may not delete is refused", r == SE050_T1_ERR_ARG && n == 0);
+  rules[0] = (struct se050_policy_rule){0x7B000001, SE050_ALLOW_KA | SE050_ALLOW_DELETE};
+  r = se050_policy_encode(rules, 1, SE050_RULES_P256, pol, &n);
+  check("policy: ... and one with no rule for all other users, even if a user may delete", r == SE050_T1_ERR_ARG);
+  for (ok = 1, bit = 0; bit < 32; bit++) {
+    uint32_t b = (uint32_t) 1 << bit;
+
+    rules[0] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_DELETE | b};
+    r = se050_policy_encode(rules, 1, 0xFFFFFFFFu, pol, &n);
+    ok &= (b & 0x1C3C0000u) ? r == SE050_T1_OK : r == SE050_T1_ERR_ARG;
+    rules[0] = (struct se050_policy_rule){0x7B000001, b};
+    rules[1] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_DELETE};
+    r = se050_policy_encode(rules, 2, 0xFFFFFFFFu, pol, &n);
+    ok &= (b & 0x1C3C0000u) ? r == SE050_T1_OK : r == SE050_T1_ERR_ARG;
+  }
+  check("policy: of the 32 access rules only the seven named are taken, for any user, whatever the class is said to have: "
+        "not FORBID_ALL, REQUIRE_SM or REQUIRE_PCR_VALUE",
+        ok);
+  rules[0] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_DELETE | SE050_ALLOW_SIGN};
+  check("policy: a rule outside what the caller says the class has is refused",
+        se050_policy_encode(rules, 1, SE050_ALLOW_DELETE | SE050_ALLOW_KA, pol, &n) == SE050_T1_ERR_ARG);
+  rules[1] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_DELETE};
+  check("policy: two rules for one user are refused, all other users included",
+        se050_policy_encode(rules, 2, SE050_RULES_P256, pol, &n) == SE050_T1_ERR_ARG &&
+            (rules[0].user = rules[2].user = 0x7B000001, rules[2].allow = SE050_ALLOW_KA,
+             se050_policy_encode(rules, 3, SE050_RULES_P256, pol, &n) == SE050_T1_ERR_ARG));
+  rules[0] = (struct se050_policy_rule){0x7B000001, 0};
+  check("policy: a rule that allows nothing is refused", se050_policy_encode(rules, 2, SE050_RULES_P256, pol, &n) == SE050_T1_ERR_ARG);
+  for (i = 0; i < SE050_POLICY_RULES_MAX + 1; i++) rules[i] = (struct se050_policy_rule){(uint32_t) i, SE050_ALLOW_DELETE};
+  memset(pol, 0xEE, sizeof(pol));
+  check("policy: four rules are taken and fill 36 bytes, five are refused, and so are none and no list",
+        se050_policy_encode(rules, 4, SE050_RULES_P256, pol, &n) == SE050_T1_OK && n == 36 && pol[36] == 0xEE &&
+            se050_policy_encode(rules, 5, SE050_RULES_P256, pol, &n) == SE050_T1_ERR_ARG &&
+            se050_policy_encode(rules, 0, SE050_RULES_P256, pol, &n) == SE050_T1_ERR_ARG &&
+            se050_policy_encode(NULL, 1, SE050_RULES_P256, pol, &n) == SE050_T1_ERR_ARG);
+
+  /* the bytes of the command */
+  memset(cmd, 0xEE, sizeof(cmd));
+  n = se050_cmd_p256_generate_policy(KEY_ID, guard_bytes, 9, cmd);
+  check("policy: WriteECKey with it is exactly 80 01 61 00 14 11 09 <policy set> 41 04 00 C0 FF EE 42 01 03",
+        n == 25 && !memcmp(cmd, guard_cmd, 25) && cmd[25] == 0xEE);
+  se050_policy_encode(rules, 4, SE050_RULES_P256, pol, &n);
+  n = se050_cmd_p256_generate_policy(KEY_ID, pol, 36, cmd);
+  check("policy: with four rules the command is 52 bytes, Lc 2Fh, and stays in its array",
+        n == 52 && n == SE050_CMD_P256_GENERATE_POLICY_MAX && cmd[4] == 0x2F && cmd[6] == 36 && cmd[43] == 0x41 && cmd[52] == 0xEE);
+
+  memset(cmd, 0xEE, sizeof(cmd));
+  check("policy: a set longer than 36 bytes, or none where one is named, gives no command and writes nothing",
+        se050_cmd_p256_generate_policy(KEY_ID, pol, 37, cmd) == 0 && se050_cmd_p256_generate_policy(KEY_ID, pol, 45, cmd) == 0 &&
+            se050_cmd_p256_generate_policy(KEY_ID, NULL, 9, cmd) == 0 && cmd[0] == 0xEE && cmd[52] == 0xEE);
+
+  /* nothing is sent for a refused set or identifier */
+  start_unverified();
+  writes = fake.writes;
+  rules[0] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_KA};
+  r = se050_p256_generate_with_policy(&t, KEY_ID, rules, 1, &sw);
+  for (ok = r == SE050_T1_ERR_ARG, i = 0; i < sizeof(not_users) / sizeof(not_users[0]); i++)
+    ok &= se050_p256_generate_with_policy(&t, not_users[i], guard, 1, &sw) == SE050_T1_ERR_ARG;
+  ok &= se050_p256_generate_with_policy(&t, KEY_ID, guard, 0, &sw) == SE050_T1_ERR_ARG;
+  check("policy: generating with a refused set, with no set, or outside the user range sends nothing", ok && fake.writes == writes);
+  {
+    /* the model's own list, written apart: the same sets may not reach a real chip */
+    static const uint8_t bad[][9] = {
+        {0x08, 0, 0, 0, 0, 0x04, 0x00, 0x00, 0x00},       /* all other users may not delete */
+        {0x08, 0, 0, 0, 0, 0x04, 0x06, 0x00, 0x00},       /* REQUIRE_SM */
+        {0x08, 0, 0, 0, 0, 0x20, 0x04, 0x00, 0x00},       /* FORBID_ALL */
+        {0x08, 0, 0, 0, 0, 0x04, 0x05, 0x00, 0x00},       /* REQUIRE_PCR_VALUE */
+        {0x08, 0x7B, 0, 0, 1, 0x04, 0x04, 0x00, 0x00},    /* no rule for all other users */
+        {0x09, 0, 0, 0, 0, 0x04, 0x04, 0x00, 0x00},       /* a policy of another length */
+    };
+    size_t dl;
+
+    for (ok = 1, i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+      n = se050_cmd_p256_generate_policy(KEY_ID, bad[i], 9, cmd);
+      (void) se050_exchange_once(&t, cmd, n, &dl, &sw);
+      ok &= fake.forbidden == i + 1;
+    }
+    check("policy: the model counts each set this library refuses as one that may not reach the chip, and makes no key",
+          ok && fake.policy_cmds == 0 && fake.gen_cmds == 0 && fake.nkeys == 0);
+    fake.forbidden = 0;     /* sent on purpose */
+    fake.unknown_apdus = 0; /* and unknown to the model on purpose */
+    se050_forget_answer(&t);
+  }
+
+  /* a key that guards: key agreement, its public key read, deleted; nothing else */
+  start_unverified();
+  r = se050_p256_generate_with_policy(&t, KEY_ID, guard, 1, &sw);
+  check("policy: a pair is generated with the set", r == SE050_T1_OK && sw == 0x9000 && fake.policy_cmds == 1 && fake.nkeys == 1);
+  check("... with the command's bytes on the bus", fake.last_apdu_len == 25 && !memcmp(fake.last_apdu, guard_cmd, 25));
+  check("... and the answer buffer is zeroed", all_zero(answer_buf, sizeof(answer_buf)));
+  r = se050_read_attributes(&t, KEY_ID, a, sizeof(a), &len, &sw);
+  check("policy: the attributes then hold the set as it was sent (the model's layout)",
+        r == SE050_T1_OK && se050_parse_attributes(a, len, &attr) == SE050_T1_OK && attr.id == KEY_ID && attr.type == 0x29 &&
+            attr.policy_len == 9 && !memcmp(attr.policy, guard_bytes, 9) && attr.origin == 0x02);
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  check("policy: key agreement is allowed", r == SE050_T1_OK && sw == 0x9000);
+  r = se050_p256_public_key(&t, KEY_ID, pub, &sw);
+  check("policy: ... and reading the public key", r == SE050_T1_OK && pub[0] == 0x04);
+  n = 99;
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  check("policy: signing is not: the chip's status word, no signature", r == SE050_ERR_SW && sw == 0x6986 && n == 0);
+  r = se050_p256_verify(&t, KEY_ID, digest, sig, 70, &result, &sw);
+  check("policy: ... nor verifying", r == SE050_ERR_SW && sw == 0x6986 && result == 0);
+  r = se050_p256_generate(&t, KEY_ID, &sw);
+  check("policy: ... nor generating the pair again in place", r == SE050_ERR_SW && sw == 0x6986 && fake.key_gen[0] == 1);
+  r = se050_p256_generate_with_policy(&t, KEY_ID, guard, 1, &sw);
+  check("policy: a policy for an object that exists is refused by the chip, and the pair stays as it was",
+        r == SE050_ERR_SW && sw == 0x6985 && fake.key_gen[0] == 1 && fake.key_policy_len[0] == 9);
+  r = se050_delete_object(&t, KEY_ID, &sw);
+  check("policy: and the pair can be deleted", r == SE050_T1_OK && fake.nkeys == 0 && fake.nids == 4);
+  check("... nothing forbidden was sent", fake.forbidden == 0);
+
+  /* without ALLOW_READ, and a rule for a user of a session that nobody opens */
+  start_unverified();
+  rules[0] = (struct se050_policy_rule){0x7B000001, SE050_ALLOW_SIGN | SE050_ALLOW_READ};
+  rules[1] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_DELETE};
+  r = se050_p256_generate_with_policy(&t, KEY_ID, rules, 2, &sw);
+  check("policy: a pair only a named user may sign with", r == SE050_T1_OK && fake.last_apdu_len == 34 && fake.last_apdu[4] == 0x1D);
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  check("policy: outside a session nobody signs with it", r == SE050_ERR_SW && sw == 0x6986);
+  r = se050_p256_public_key(&t, KEY_ID, pub, &sw);
+  check("policy: ... or reads its public key", r == SE050_ERR_SW && sw == 0x6986);
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  check("policy: ... or agrees on a secret, and none is given", r == SE050_ERR_SW && sw == 0x6986);
+  r = se050_delete_object(&t, KEY_ID, &sw);
+  check("policy: but anyone can delete it", r == SE050_T1_OK && fake.nkeys == 0);
+  r = se050_p256_generate(&t, KEY_ID, &sw);
+  r = r == SE050_T1_OK ? se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw) : r;
+  check("policy: a pair made anew with no set has the default: everything allowed", r == SE050_T1_OK && n == 70);
+
+  /* at most once */
+  start_unverified();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0));
+  writes = fake.i_blocks_in;
+  r = se050_p256_generate_with_policy(&t, KEY_ID, guard, 1, &sw);
+  check("policy: generate, and the chip asks again: sent once, SE050_T1_ERR_UNKNOWN",
+        r == SE050_T1_ERR_UNKNOWN && fake.i_blocks_in == writes + 1 && fake.policy_cmds == 0);
+  start_unverified();
+  fake.extra_data = true;
+  r = se050_p256_generate_with_policy(&t, KEY_ID, guard, 1, &sw);
+  check("policy: generate answered with data before the status word is refused", r == SE050_ERR_FORMAT && sw == 0x9000);
+
+  /* through a Platform SCP03 channel */
+  start_unverified();
+  check("policy: a channel opens", scp_open() == SE050_T1_OK);
+  r = se050_p256_generate_with_policy(&t, KEY_ID, guard, 1, &sw);
+  check("policy: generate through the channel", r == SE050_T1_OK && fake.policy_cmds == 1 && fake.scp_plain_len == 25 &&
+                                                 !memcmp(fake.scp_plain, guard_cmd, 25));
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  check("policy: the refusal comes through the channel as a status word, and the channel stays open",
+        r == SE050_ERR_SW && sw == 0x6986 && scp.open);
+  r = se050_delete_object(&t, KEY_ID, &sw);
+  check("policy: delete through the channel; nothing forbidden", r == SE050_T1_OK && fake.nkeys == 0 && fake.forbidden == 0);
+  se050_scp03_close(&t, &scp);
+}
+
 int main(void) {
   test_crc();
   test_init();
@@ -2735,6 +2933,7 @@ int main(void) {
   test_channel();
   test_unverified();
   test_unverified_keys();
+  test_policies();
   reinit();
   if (forbidden_total) printf("     the last block that was not allowed had PCB %02x\n", forbidden_last);
   check("in all of the tests, no block outside the allowed list was written to the chip", forbidden_total == 0);

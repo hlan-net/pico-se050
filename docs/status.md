@@ -49,10 +49,12 @@ look for on a part is in `docs/se050.md`, "Unverified commands".
 | `se050_p256_verify` | uses a key | unverified | | Unreleased | |
 | `se050_p256_ecdh` | uses a key | unverified | | Unreleased | |
 | `se050_delete_object` | **yes**: deletes an object | unverified | | Unreleased | |
+| `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | unverified | | Unreleased | only sets that leave the pair deletable by anyone are sent; the policy's rules are from AN12413 for the SE050, not the SE050E |
 
 A sensible order on a part: the four that only read first; then
 generate, public key, sign, verify, ECDH and delete, with one identifier
-of your own, checking with `se050_check_object_exists` before and after.
+of your own, checking with `se050_check_object_exists` before and after;
+and only then a pair with a policy set, which builds on all of them.
 
 ## Platform SCP03
 
@@ -87,8 +89,10 @@ with the output. `examples/pico_verify` does that for the unverified
 commands on a Pico and prints the report to paste: the commands that
 only read by default, and the key commands when built with
 `-DVERIFY_KEYS=ON` (that image generates a key pair, uses it and deletes
-it again; read the top of its `main.c` first). The release's files
-include both images, `pico_se050_verify` and `pico_se050_verify_keys`. A pull request then
+it again; read the top of its `main.c` first), and a pair with a policy
+set when built with `-DVERIFY_POLICY=ON`. The release's files
+include the three images, `pico_se050_verify`, `pico_se050_verify_keys`
+and `pico_se050_verify_policy`. A pull request then
 records what the chip answered in `docs/se050.md`, changes the row here
 to verified with the part, applet version and date, and, once every
 function of a group is verified, moves its declarations from

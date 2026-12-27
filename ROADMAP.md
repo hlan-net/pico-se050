@@ -39,13 +39,15 @@ That takes:
 
 ## The versions on the way
 
-Each version is released once its commands have run on a part. The
-numbers are the plan, not a promise: a version may be split, or two
-joined.
+A version before 1.0.0 may be released before its commands have run on
+a part: they are then unverified, out of the default build, and the
+changelog says so. 1.0.0 is not released that way: every command of its
+interface has run on a part by then. The numbers are the plan, not a
+promise: a version may be split, or two joined.
 
 | Version | What it brings |
 |---|---|
-| 0.4.0 | What is on `main` now, run on a part: the tidied interface (the caller's answer buffer, a clock on the bus), the read commands, and the EC P-256 key commands (generate, public key, sign, verify, ECDH, delete). |
+| 0.4.0 | The tidied interface (the caller's answer buffer, a clock on the bus), the read commands, and the EC P-256 key commands (generate, public key, sign, verify, ECDH, delete). |
 | 0.5.0 | Conditions of use: a policy given when a key is created, and generating an EC P-256 key with one. |
 | 0.6.0 | Sessions opened with a PIN, and keys whose policy asks for one. |
 | 0.7.0 | The application's own Platform SCP03 keys (PUT KEY). |
@@ -72,8 +74,8 @@ bus.
 2. **EC key commands**: generate an EC P-256 key pair, read its public
    key, sign and verify a digest, ECDH, and delete the key. Written and
    tested against the model, as unverified commands
-   (`src/se050_unverified.h`). Next: a run on a part, command by
-   command (`docs/status.md`), for 0.4.0.
+   (`src/se050_unverified.h`), and released so in 0.4.0. Next: a run on
+   a part, command by command (`docs/status.md`).
 3. **Policies**, and generating an EC P-256 key with one: not started.
    Next, for 0.5.0.
 4. **PIN sessions**: not started. For 0.6.0.

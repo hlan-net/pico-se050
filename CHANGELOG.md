@@ -7,8 +7,15 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
-The interface is tidied for the key commands to come; an application of
-0.3.0 needs the four changes marked **Breaking**.
+## [0.4.0] - 2026-12-27
+
+The interface is tidied, and the first unverified commands join: more
+reads, and an EC key pair on NIST P-256. An application of 0.3.0 needs
+the four changes marked **Breaking**.
+
+Nothing new in this version has run on a part yet. The default build
+holds only the tidied interface; the new commands are unverified and
+out of it (`docs/status.md`).
 
 ### Changed
 
@@ -82,8 +89,13 @@ The interface is tidied for the key commands to come; an application of
 
 ### Known limitations
 
-- These changes are tested against the model and have not been run on a
-  part; neither has the clock of `port/linux`.
+- Nothing new in this version has run on a part: the changes to the
+  interface, which are in the default build, and the unverified
+  commands and `examples/pico_verify`, which are not, are tested
+  against the model only; neither has the clock of `port/linux` run.
+  The model is written from the same sources as the code, so a part may
+  answer differently. Versions before 1.0.0 may be released this way;
+  the runs are owed before 1.0.0 (`ROADMAP.md`).
 - The answer is zeroed in the library's buffers, not in the application's
   own copy, on the stack of the Platform SCP03 opening (the answers to
   SELECT and INITIALIZE UPDATE, which are not secret), or in whatever the
@@ -98,8 +110,8 @@ The interface is tidied for the key commands to come; an application of
   still send whatever command they are given. The library does not stop
   an application from sending one that changes the chip.
 - The other limitations of 0.3.0 stand: published default keys, error
-  status words not authenticated in the channel, no key commands, one
-  part.
+  status words not authenticated in the channel, no verified key
+  commands, one part.
 
 ## [0.3.0] - 2026-12-24
 
@@ -279,7 +291,8 @@ The first release.
 - Run on an SE050E2 (OM-SE050ARD-E) only. `docs/se050.md` lists what has
   been seen on a part and what has not.
 
-[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/hlan-net/pico-se050/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/hlan-net/pico-se050/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/hlan-net/pico-se050/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/hlan-net/pico-se050/releases/tag/v0.1.0

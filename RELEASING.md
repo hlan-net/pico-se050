@@ -40,6 +40,9 @@ A release is made from `main`, and only when:
    and `docs/se050.md` says so, or is unverified as `CONTRIBUTING.md`
    describes: out of the default build and listed in `docs/status.md`. Say in the
    changelog which parts and boards the release was tried on.
+   Before 1.0.0, a change to code that is already in the default build
+   may also be released before it has run on a part, when the
+   changelog's "Known limitations" say so plainly. 1.0.0 may not.
 5. Open security findings are either fixed or listed under "Known
    limitations".
 

@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Runs the UNVERIFIED commands of pico-se050 (src/se050_unverified.h) on
+ * Runs the commands of src/se050_unverified.h on
  * an SE050 on I2C1 and prints a report on USB serial, for the "Ran on a
  * part" issue form: a run of this on a part is what turns a row of
- * docs/status.md from unverified to verified.
+ * docs/status.md from unverified to verified. The reads and VERIFY_KEYS
+ * have run on an SE050E2 (docs/se050.md); VERIFY_POLICY has not run on a
+ * part.
  *
  * By default it only reads: GetTimestamp, the unique identifier, and
  * ReadType, ReadSize and ReadObject of the first objects ReadIDList
@@ -22,6 +24,15 @@
  * deleting, the pair stays on the chip and later runs will not touch it;
  * an image built with -DVERIFY_CLEANUP=ON deletes object VERIFY_KEY_ID,
  * and nothing else, if it is there.
+ *
+ * Built with -DVERIFY_POLICY=ON it CHANGES THE CHIP too, in the same way
+ * and under the same identifier: it generates a pair WITH A POLICY SET
+ * (all other users may agree on a key, read the public key and delete the
+ * pair; nothing else), prints the object's attributes, reads the public
+ * key, runs ECDH, tries to sign, which the set does not allow and the
+ * chip should refuse, and deletes the pair. The set is one the library
+ * takes only because it leaves the pair deletable. Run the image with
+ * VERIFY_KEYS first: this one builds on the commands that one shows.
  *
  * The report leaves out what names the part (the unique identifier, the
  * contents of the objects NXP provisioned) unless built with

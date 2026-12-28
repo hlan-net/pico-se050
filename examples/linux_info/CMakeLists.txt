@@ -1,5 +1,5 @@
 # Example: se050_info, which reads from an SE050 on a Linux I2C bus
-# (/dev/i2c-1 on a Raspberry Pi) with the eight read-only commands.
+# (/dev/i2c-1 on a Raspberry Pi) with eight read-only commands.
 #
 #   cmake -S examples/linux_info -B build-linux
 #   cmake --build build-linux

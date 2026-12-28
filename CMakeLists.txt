@@ -33,6 +33,7 @@ option(PICO_SE050_SCP03 "Build pico-se050 with Platform SCP03" ON)
 add_library(pico_se050 STATIC
   src/se050_t1.c
   src/se050_apdu.c
+  src/se050_p256.c
 )
 target_include_directories(pico_se050 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(PICO_SE050_SCP03)
@@ -40,9 +41,9 @@ if(PICO_SE050_SCP03)
 else()
   target_compile_definitions(pico_se050 PUBLIC SE050_NO_SCP03)
 endif()
-# The commands of se050_unverified.h, which joined the library before they
-# had run on a part. See docs/status.md for the level of each.
-option(PICO_SE050_UNVERIFIED "Build pico-se050 with the commands of se050_unverified.h" OFF)
+# Commands that have not run on a part (se050_unverified.h). There is none
+# now; the option stays for the next. See docs/status.md.
+option(PICO_SE050_UNVERIFIED "Build pico-se050 with the commands that have not run on a part" OFF)
 if(PICO_SE050_UNVERIFIED)
   target_sources(pico_se050 PRIVATE src/se050_unverified.c)
   target_compile_definitions(pico_se050 PUBLIC SE050_UNVERIFIED)

@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Not for applications: the path that commands which change the chip will
- * take, once one joins the library (CONTRIBUTING.md, "Commands that
- * change the chip"), and what se050_unverified.c shares with se050_apdu.c.
+ * Not for applications: the path that commands which change the chip take
+ * (CONTRIBUTING.md, "Commands that change the chip"), and what
+ * se050_p256.c, and se050_unverified.c when it holds a command, share with
+ * se050_apdu.c.
  * Declared here, apart from se050_apdu.h, so that the tests can reach it
  * and the public header keeps only commands that read.
  *
@@ -35,9 +36,9 @@
  * anything else, and does not simply send the command again. */
 int se050_exchange_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw);
 
-/* For se050_unverified.c: the same for a command that only reads, which
- * the transport may send again as the protocol asks. The answer is left in
- * the buffer in the same way. */
+/* For the library's other files: the same for a command that only reads,
+ * which the transport may send again as the protocol asks. The answer is
+ * left in the buffer in the same way. */
 int se050_exchange_read(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw);
 
 /* The TLV at buf[*pos] must have this tag: its value in *val and *val_len,

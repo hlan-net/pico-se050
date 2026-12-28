@@ -8,7 +8,7 @@
 #include <string.h>
 
 #include "se050_apdu.h"
-#include "se050_unverified.h"
+#include "se050_p256.h"
 #include "se050_version.h"
 
 static verify_print out;
@@ -62,7 +62,7 @@ static int reads(struct se050_t1 *t, unsigned steps) {
   bool show = (steps & VERIFY_SHOW_IDENTITY) != 0;
   int r;
 
-  out("\n[reads] the unverified commands that only read\n");
+  out("\n[reads] the commands that only read\n");
   r = se050_get_timestamp(t, ts, &sw);
   if (line(t, "GetTimestamp", r, sw)) {
     out(":");
@@ -86,7 +86,7 @@ static int reads(struct se050_t1 *t, unsigned steps) {
   if (fatal(t, r)) return -1;
 
   r = se050_read_id_list(t, 0, ids, sizeof(ids) / sizeof(ids[0]), &n, &more, &sw);
-  line(t, "ReadIDList (verified; to choose the objects)", r, sw);
+  line(t, "ReadIDList (to choose the objects)", r, sw);
   out(": %u objects, more %02x\n", (unsigned) n, more);
   if (r == SE050_T1_ERR_OVERFLOW) n = 0; /* more than this run takes: go on without the list */
   else if (fatal(t, r)) return -1;
@@ -282,7 +282,7 @@ int verify_run(struct se050_t1 *t, unsigned steps, verify_print print) {
   int r;
 
   out = print;
-  out("pico-se050 %s, unverified commands on a part\n", PICO_SE050_VERSION_STRING);
+  out("pico-se050 %s, a run on a part\n", PICO_SE050_VERSION_STRING);
   r = se050_select(t, ver, sizeof(ver), &len, &sw);
   if (line(t, "SELECT", r, sw)) {
     out(": applet version");

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * se050_info: reads, and only reads, from an SE050 on a Linux I2C bus
- * (a Raspberry Pi's /dev/i2c-1, for example) with all eight commands of
+ * (a Raspberry Pi's /dev/i2c-1, for example) with eight commands of
  * se050_apdu.h, in the clear: SELECT, GetVersion, GetFreeMemory,
  * GetRandom, ReadECCurveList, ReadIDList, and CheckObjectExists and
  * ReadAttributes for every object listed.

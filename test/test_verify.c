@@ -50,7 +50,6 @@ static void start(void) {
   struct i2c_bus bus;
 
   fake_se050_init(&fake);
-  fake.unverified = true;
   fake.long_tlv = true; /* as the part writes lengths */
   memset(content, 0xAB, sizeof(content));
   fake.ids[fake.nids++] = 0xF0000101;
@@ -62,6 +61,12 @@ static void start(void) {
   se050_set_buffer(&t, answer, sizeof(answer));
   report_len = 0;
   report[0] = 0;
+}
+
+/* start(), with the key commands on the model's list of what may be sent. */
+static void start_keys(void) {
+  start();
+  fake.key_cmds = true;
 }
 
 static int has(const char *s) {
@@ -90,7 +95,7 @@ int main(void) {
   check("reads, with the identity: they are in the report", r == 0 && has("c0 c1 c2 c3") && has("ab ab ab"));
 
   /* with the keys */
-  start();
+  start_keys();
   r = verify_run(&t, VERIFY_READS | VERIFY_KEYS, collect);
   check("keys: the run goes to the end", r == 0 && has("ran to the end"));
   check("keys: one pair generated, used and deleted", fake.gen_cmds == 1 && fake.sign_cmds == 1 && fake.verify_cmds == 2 &&
@@ -103,7 +108,7 @@ int main(void) {
   fputs(report, stdout);
 
   /* the object is there already: nothing is touched */
-  start();
+  start_keys();
   fake.ids[fake.nids++] = VERIFY_KEY_ID;
   r = verify_run(&t, VERIFY_KEYS, collect);
   check("keys: an object under the identifier already: nothing generated, nothing deleted",
@@ -118,7 +123,7 @@ int main(void) {
   check("cleanup: with nothing left behind, nothing is deleted", r == 0 && fake.delete_cmds == 1 && has("nothing to delete"));
 
   /* the fate of generate is not known: no second try, nothing else sent */
-  start();
+  start_keys();
   fake.mute_before = 4; /* SELECT, CheckObjectExists and GetFreeMemory go first: the fourth command is generate */
   r = verify_run(&t, VERIFY_KEYS, collect);
   check("keys: generate is lost on its way: the run stops, and generate was sent once",
@@ -126,7 +131,7 @@ int main(void) {
   check("... with nothing outside the list", fake.forbidden == 0);
 
   /* generate is refused */
-  start();
+  start_keys();
   fake.nkeys = FAKE_SE050_KEYS; /* the model has no room for another pair: 6A84 */
   r = verify_run(&t, VERIFY_KEYS, collect);
   check("keys: generate refused by the chip: reported, nothing deleted, the object not there",

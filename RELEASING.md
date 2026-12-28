@@ -7,8 +7,8 @@ How a version of pico-se050 is numbered, prepared and published.
 Versions follow [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`,
 tagged as `vMAJOR.MINOR.PATCH` (for example `v0.1.0`). The public interface
 is what `src/i2c_bus.h`, `src/se050_t1.h`, `src/se050_apdu.h`,
-`src/se050_version.h` and `port/pico/i2c_bus_pico.h` declare, and the
-CMake targets `pico_se050` and `pico_se050_i2c`.
+`src/se050_p256.h`, `src/se050_version.h` and
+`port/pico/i2c_bus_pico.h` declare, and the CMake targets `pico_se050` and `pico_se050_i2c`.
 
 While the version is 0.x:
 

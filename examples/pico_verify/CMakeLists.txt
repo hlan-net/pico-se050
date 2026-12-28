@@ -1,4 +1,4 @@
-# Example: run the commands of se050_unverified.h on an SE050 over I2C1
+# Example: run the object reads and the key commands on an SE050 over I2C1
 # (GPIO2 SDA, GPIO3 SCL) and print a report on USB serial, for the "Ran on
 # a part" issue form. Reads only, unless VERIFY_KEYS or VERIFY_POLICY is
 # ON: then it generates, uses and deletes a key pair, which CHANGES THE
@@ -18,8 +18,13 @@ option(VERIFY_POLICY "Also generate a key pair with a policy set, try it and del
 option(VERIFY_CLEANUP "Delete the example's key pair if an earlier run left it: CHANGES THE CHIP" OFF)
 option(VERIFY_SHOW_IDENTITY "Print the unique identifier and the contents of objects, which name the part" OFF)
 
-# This example is what the commands of se050_unverified.h are run with.
-set(PICO_SE050_UNVERIFIED ON CACHE BOOL "" FORCE)
+# The reads and the key commands are in the default library; a pair with a
+# policy set is an unverified command (se050_unverified.h).
+if(VERIFY_POLICY)
+  set(PICO_SE050_UNVERIFIED ON CACHE BOOL "" FORCE)
+else()
+  set(PICO_SE050_UNVERIFIED OFF CACHE BOOL "" FORCE)
+endif()
 # Platform SCP03 is not used here.
 set(PICO_SE050_SCP03 OFF CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../.. pico-se050)

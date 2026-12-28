@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * The commands of this library that only read, on top of the
- * transport in se050_t1.h. All eight only read:
+ * transport in se050_t1.h. All twelve only read:
  *
  *   SELECT of the IoT applet   00 A4 04 00 10 <the applet's AID, 16 bytes> 00
  *   GetVersion                 80 04 00 20 00
@@ -11,19 +11,23 @@
  *   ReadIDList                 80 02 00 25 00 00 07 41 02 <offset, 2 bytes> 42 01 FF 00 00
  *   CheckObjectExists          80 04 00 27 06 41 04 <identifier, 4 bytes>
  *   ReadAttributes             80 02 00 3B 06 41 04 <identifier, 4 bytes>
+ *   ReadObject, whole object   80 02 00 00 00 00 06 41 04 <identifier, 4 bytes> 00 00
+ *   ReadType                   80 02 00 26 06 41 04 <identifier, 4 bytes>
+ *   ReadSize                   80 02 00 07 06 41 04 <identifier, 4 bytes>
+ *   GetTimestamp               80 04 00 3D 00
  *
  * Only the fields shown in angle brackets vary; CLA, INS, P1, P2 and the
  * lengths are constants in se050_apdu.c. CheckObjectExists has P2 27h:
  * under the same INS 04h, 28h is DeleteObject and 2Ah DeleteAll, and
  * nothing in this file sends either. (DeleteObject is sent only by
- * se050_delete_object of se050_unverified.h, built on request; DeleteAll
- * by nothing.)
+ * se050_delete_object of se050_p256.h; DeleteAll by nothing.)
  *
  * The bytes, and where each comes from (two public implementations, and
- * what the chip answered), are in se050_apdu.c and in docs/se050.md. Nothing here creates, changes or deletes anything on the
- * chip, opens a session or authenticates; commands that do are kept out of
- * this file on purpose, so that an image built with only these eight
- * cannot change the chip.
+ * what the chip answered), are in se050_apdu.c and in docs/se050.md.
+ * Nothing here creates, changes or deletes anything on the chip, opens a
+ * session or authenticates; commands that do are kept out of this file on
+ * purpose (se050_p256.h, se050_scp03.h), so that an application that calls
+ * only these cannot change the chip.
  *
  * When a Platform SCP03 channel is attached to the transport
  * (se050_scp03.h), every command here but SELECT goes through it, and
@@ -80,6 +84,18 @@ enum {
   SE050_ERR_SCP03_CLOSED = -24, /* the channel was closed by an earlier failure; nothing was sent */
 };
 
+/* The object NXP provisions with the chip's unique identifier ([P&T]
+ * kSE05x_AppletResID_UNIQUE_ID, [NK] UNIQUE_ID), and its length ([NK]
+ * reads 18 bytes; AN12436 lists the object for the SE050E2, and the part
+ * listed it in ReadIDList). */
+#define SE050_ID_UNIQUE_ID  0x7FFF0206u
+#define SE050_UNIQUE_ID_LEN 18
+#define SE050_TIMESTAMP_LEN 12
+/* ReadType's second byte ([P&T] SE05x_TransientIndicator_t, [NK]
+ * TransientIndicator). */
+#define SE050_PERSISTENT 0x01
+#define SE050_TRANSIENT  0x02
+
 /* Give the commands their answer buffer: cap bytes at buf, the caller's,
  * which must stay valid for as long as commands are sent on t. Call it
  * after se050_t1_init (which clears it) and before the first command or
@@ -96,6 +112,7 @@ void se050_set_buffer(struct se050_t1 *t, uint8_t *buf, size_t cap);
 extern const uint8_t se050_cmd_select[22];
 extern const uint8_t se050_cmd_get_version[5];
 extern const uint8_t se050_cmd_read_ec_curve_list[5];
+extern const uint8_t se050_cmd_get_timestamp[5];
 /* GetFreeMemory, one per memory type: [SE050_MEM_PERSISTENT - 1] and so on. */
 extern const uint8_t se050_cmd_get_free_memory[3][8];
 
@@ -163,12 +180,43 @@ struct se050_attributes {
  * The policy is not checked. */
 int se050_parse_attributes(const uint8_t *a, size_t len, struct se050_attributes *out);
 
+/* ReadObject of the whole object (no offset, no length): the contents of
+ * tag 41h go to data. What they are depends on the object: a binary
+ * file's bytes; for an EC key pair or public key, [P&T] and [NK] say the
+ * public key. An object the policy does not let be read is SE050_ERR_SW
+ * (the chip's status word in *sw). An answer longer than SE050_RSP_MAX is
+ * SE050_T1_ERR_OVERFLOW from the transport; reading in parts is not here. */
+int se050_read_object(struct se050_t1 *t, uint32_t id, uint8_t *data, size_t cap, size_t *len, uint16_t *sw);
+
+/* ReadObject of SE050_ID_UNIQUE_ID: exactly SE050_UNIQUE_ID_LEN bytes to
+ * uid, or an error (another length is SE050_ERR_FORMAT). */
+int se050_read_unique_id(struct se050_t1 *t, uint8_t uid[SE050_UNIQUE_ID_LEN], uint16_t *sw);
+
+/* ReadType: the object's type (the byte of tag 41h, as ReadAttributes'
+ * type) to *type, and the byte of tag 42h to *transient as the chip sent
+ * it (SE050_PERSISTENT, SE050_TRANSIENT, or something else, which the
+ * caller must not take for either). */
+int se050_read_type(struct se050_t1 *t, uint32_t id, uint8_t *type, uint8_t *transient, uint16_t *sw);
+
+/* ReadSize: the object's size in bytes, as the chip counts it: for an EC
+ * key on P-256 the part said 32, though ReadObject gives 65 bytes. [P&T]
+ * reads tag 41h as two bytes, [NK] as eight; two, four and eight are taken,
+ * big-endian. */
+int se050_read_size(struct se050_t1 *t, uint32_t id, uint64_t *size, uint16_t *sw);
+
+/* GetTimestamp: the SE050_TIMESTAMP_LEN bytes of tag 41h to ts, as they
+ * came. Neither source says what the bytes mean; they are not interpreted. */
+int se050_get_timestamp(struct se050_t1 *t, uint8_t ts[SE050_TIMESTAMP_LEN], uint16_t *sw);
+
 /* The commands that take a value, into cmd. The value goes into the
  * payload only; the rest of the bytes are the constants listed above. */
 void se050_cmd_get_random(size_t n, uint8_t cmd[13]);
 void se050_cmd_read_id_list(uint16_t offset, uint8_t cmd[16]);
 void se050_cmd_check_object_exists(uint32_t id, uint8_t cmd[11]);
 void se050_cmd_read_attributes(uint32_t id, uint8_t cmd[11]);
+void se050_cmd_read_object(uint32_t id, uint8_t cmd[15]);
+void se050_cmd_read_type(uint32_t id, uint8_t cmd[11]);
+void se050_cmd_read_size(uint32_t id, uint8_t cmd[11]);
 
 /* After a command returned SE050_ERR_FORMAT: the data of its answer
  * (without its status word; in a channel, decrypted), as it came, for a

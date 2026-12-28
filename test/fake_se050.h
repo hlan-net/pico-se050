@@ -27,25 +27,26 @@
  * R-blocks with no information field; I-blocks without the M bit that carry
  * exactly one of: SELECT of the IoT applet, GetVersion, GetRandom of 1 to
  * 128 bytes, ReadECCurveList, GetFreeMemory of type 01, 02 or 03,
- * ReadIDList of any offset with filter FFh, CheckObjectExists or
- * ReadAttributes of any identifier, each with the bytes of se050_apdu.h
+ * ReadIDList of any offset with filter FFh, CheckObjectExists,
+ * ReadAttributes, ReadObject of a whole object, ReadType or ReadSize of
+ * any identifier, or GetTimestamp, each with the bytes of se050_apdu.h
  * and nothing else; INITIALIZE UPDATE (80 50 <any key version> 00 08 and
  * 8 bytes) and EXTERNAL AUTHENTICATE (84 82 33 00 10 and 16 bytes); and,
  * while the channel is up, a command in it whose MAC verifies and whose
- * content in the clear is one of the commands above other than SELECT. The list is written here again, byte by byte, not
- * taken from se050_apdu.c. The commands of se050_unverified.h (
- * ReadObject of a whole object, ReadType, ReadSize of any identifier, and
- * GetTimestamp) are on the list only while the test sets `unverified`,
- * as an application gets them only by defining SE050_UNVERIFIED; they are
- * written again in fake_se050.c too, not taken from se050_unverified.c.
- * So are its key commands: WriteECKey generating a P-256 pair
- * and DeleteSecureObject, both only for an identifier from 00000001h to
- * 7BFFFFFFh, and ECDSASign, ECDSAVerify and ECDH with the bytes of
- * se050_unverified.h; and WriteECKey generating such a pair with a policy
- * set, only one in which all other users (00000000h) may delete the
- * object and no rule is REQUIRE_SM, REQUIRE_PCR_VALUE or FORBID_ALL: the
- * model keeps the set and answers 6986 to what it does not allow.
- * DeleteAll (80 04 00 2A) is on no list. A test that sends another command on purpose
+ * content in the clear is one of the commands above other than SELECT. The key commands of se050_p256.h, which change the
+ * chip or use a key on it, are on the list only while the test sets
+ * `key_cmds`, so that a test of anything else fails if one is sent:
+ * WriteECKey generating a P-256 pair and DeleteSecureObject, both only for
+ * an identifier from 00000001h to 7BFFFFFFh, and ECDSASign, ECDSAVerify
+ * and ECDH with the bytes of se050_p256.h. The list is written here again,
+ * byte by byte, not taken from se050_apdu.c or se050_p256.c. DeleteAll
+ * (80 04 00 2A) is on no list. The unverified command of
+ * se050_unverified.h, WriteECKey generating a pair with a policy set, is on
+ * the list only while the test sets `unverified`, as an application gets it
+ * only by defining SE050_UNVERIFIED; and then only with a set in which all
+ * other users (00000000h) may delete the object and no rule is REQUIRE_SM,
+ * REQUIRE_PCR_VALUE or FORBID_ALL. The model keeps the set and answers 6986
+ * to what it does not allow. A test that sends another command on purpose
  * sets any_apdu.
  */
 #ifndef FAKE_SE050_H
@@ -106,10 +107,11 @@ struct fake_se050 {
   uint8_t attr_tag;          /* the tag of the ReadAttributes answer (0: 43h) */
   uint32_t sw_id;            /* if sw_id_sw is not 0: commands about this identifier get that status word */
   uint16_t sw_id_sw;
-  /* The read commands of se050_unverified.h. What the model
+  /* ReadObject, ReadType, ReadSize and GetTimestamp. What the model
    * answers is written from the same sources as the code, and its choices
    * where they say nothing are marked in fake_se050.c. */
-  bool unverified;           /* the test runs the commands of se050_unverified.h: they may be sent (see above) */
+  bool key_cmds;             /* the test runs the key commands: they may be sent (see above) */
+  bool unverified;           /* the test runs the unverified command: it may be sent (see above) */
   uint32_t obj_id;           /* one object with contents, if obj_data is set: it must be among ids */
   const uint8_t *obj_data;   /* ... what ReadObject answers for it */
   size_t obj_len;            /* ... and its length, which ReadSize answers */
@@ -121,7 +123,7 @@ struct fake_se050 {
   uint8_t timestamp_len;     /* if not 0: that answer's length, not 12 */
   uint8_t size_len;          /* bytes in ReadSize's answer (0: 2, as [P&T] reads; [NK] reads 8) */
   bool type_no_42;           /* ReadType answers without tag 42h */
-  /* The key commands of se050_unverified.h. The model does no elliptic curve
+  /* The key commands (se050_p256.h). The model does no elliptic curve
    * arithmetic: its public keys, signatures and shared secrets are made
    * up from the identifier, the digest and the other key, the same way
    * each time, so that a test can tell them apart and ECDSAVerify can say

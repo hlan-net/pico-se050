@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * The library built without Platform SCP03 (SE050_NO_SCP03): it links with
- * se050_t1.c and se050_apdu.c alone. "make test" builds and runs it.
+ * se050_t1.c, se050_apdu.c and se050_p256.c alone. "make test" builds and
+ * runs it.
  */
 #include <stdio.h>
 
 #include "se050_apdu.h"
+#include "se050_p256.h"
 
 static int nack(void *ctx, uint8_t addr, uint8_t *buf, size_t len) {
   (void) ctx, (void) addr, (void) buf, (void) len;
@@ -33,5 +35,6 @@ int main(void) {
   t.budget_ms = 5;
   r = se050_get_random(&t, buf, sizeof(buf), &sw);
   printf("without SCP03: GetRandom with no chip: %s\n", se050_strerror(r));
+  if (se050_delete_object(&t, 0, &sw) != SE050_T1_ERR_ARG) return 1; /* se050_p256.c links too */
   return r == SE050_T1_ERR_BUS || r == SE050_T1_ERR_TIMEOUT ? 0 : 1;
 }

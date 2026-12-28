@@ -50,7 +50,6 @@ static void start(void) {
   struct i2c_bus bus;
 
   fake_se050_init(&fake);
-  fake.unverified = true;
   fake.long_tlv = true; /* as the part writes lengths */
   memset(content, 0xAB, sizeof(content));
   fake.ids[fake.nids++] = 0xF0000101;
@@ -63,6 +62,20 @@ static void start(void) {
   report_len = 0;
   report[0] = 0;
 }
+
+/* start(), with the key commands on the model's list of what may be sent. */
+static void start_keys(void) {
+  start();
+  fake.key_cmds = true;
+}
+
+#ifdef SE050_UNVERIFIED
+/* start_keys(), with the unverified command on that list too. */
+static void start_unverified(void) {
+  start_keys();
+  fake.unverified = true;
+}
+#endif
 
 static int has(const char *s) {
   return strstr(report, s) != NULL;
@@ -90,7 +103,7 @@ int main(void) {
   check("reads, with the identity: they are in the report", r == 0 && has("c0 c1 c2 c3") && has("ab ab ab"));
 
   /* with the keys */
-  start();
+  start_keys();
   r = verify_run(&t, VERIFY_READS | VERIFY_KEYS, collect);
   check("keys: the run goes to the end", r == 0 && has("ran to the end"));
   check("keys: one pair generated, used and deleted", fake.gen_cmds == 1 && fake.sign_cmds == 1 && fake.verify_cmds == 2 &&
@@ -102,8 +115,9 @@ int main(void) {
   check("keys: the model's secret is not the public key's X, and the report says so", has("NOT the public key's X"));
   fputs(report, stdout);
 
+#ifdef SE050_UNVERIFIED
   /* with a policy set */
-  start();
+  start_unverified();
   r = verify_run(&t, VERIFY_POLICY, collect);
   check("policy: the run goes to the end", r == 0 && has("ran to the end"));
   check("policy: one pair generated with a set, used and deleted",
@@ -118,26 +132,27 @@ int main(void) {
   check("policy: nothing outside the list of what may reach the chip", fake.forbidden == 0 && fake.unknown_apdus == 0);
   fputs(report, stdout);
 
-  start();
+  start_unverified();
   r = verify_run(&t, VERIFY_READS | VERIFY_KEYS | VERIFY_POLICY, collect);
   check("keys and policy in one run: both pairs made and deleted, one after the other",
         r == 0 && fake.gen_cmds == 1 && fake.policy_cmds == 1 && fake.delete_cmds == 2 && fake.nkeys == 0 && fake.forbidden == 0);
 
-  start();
+  start_unverified();
   fake.ids[fake.nids++] = VERIFY_KEY_ID;
   r = verify_run(&t, VERIFY_POLICY, collect);
   check("policy: an object under the identifier already: nothing generated, nothing deleted",
         r != 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && fake.nids == 5 && has("there already"));
 
-  start();
+  start_unverified();
   fake.mute_before = 3; /* SELECT and CheckObjectExists go first: the third command is generate */
   r = verify_run(&t, VERIFY_POLICY, collect);
   check("policy: generate is lost on its way: the run stops, sent once, nothing else",
         r != 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && has("may or may not have run") && has("not sent again") &&
             fake.forbidden == 0);
+#endif
 
   /* the object is there already: nothing is touched */
-  start();
+  start_keys();
   fake.ids[fake.nids++] = VERIFY_KEY_ID;
   r = verify_run(&t, VERIFY_KEYS, collect);
   check("keys: an object under the identifier already: nothing generated, nothing deleted",
@@ -152,7 +167,7 @@ int main(void) {
   check("cleanup: with nothing left behind, nothing is deleted", r == 0 && fake.delete_cmds == 1 && has("nothing to delete"));
 
   /* the fate of generate is not known: no second try, nothing else sent */
-  start();
+  start_keys();
   fake.mute_before = 4; /* SELECT, CheckObjectExists and GetFreeMemory go first: the fourth command is generate */
   r = verify_run(&t, VERIFY_KEYS, collect);
   check("keys: generate is lost on its way: the run stops, and generate was sent once",
@@ -160,7 +175,7 @@ int main(void) {
   check("... with nothing outside the list", fake.forbidden == 0);
 
   /* generate is refused */
-  start();
+  start_keys();
   fake.nkeys = FAKE_SE050_KEYS; /* the model has no room for another pair: 6A84 */
   r = verify_run(&t, VERIFY_KEYS, collect);
   check("keys: generate refused by the chip: reported, nothing deleted, the object not there",

@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Runs the commands of src/se050_unverified.h on
- * an SE050 on I2C1 and prints a report on USB serial, for the "Ran on a
- * part" issue form: a run of this on a part is what turns a row of
- * docs/status.md from unverified to verified. The reads and VERIFY_KEYS
- * have run on an SE050E2 (docs/se050.md); VERIFY_POLICY has not run on a
- * part.
+ * Runs ReadObject, ReadType, ReadSize and GetTimestamp (se050_apdu.h) and,
+ * on request, the key commands (se050_p256.h) on an SE050 on I2C1 and
+ * prints a report on USB serial, for the "Ran on a part" issue form. A run
+ * of this verified them on an SE050E2 (docs/status.md); a run on another
+ * part adds that part. With VERIFY_POLICY it runs the unverified command of
+ * se050_unverified.h, which has not run on a part: a run of that is what
+ * turns its row from unverified to verified.
  *
  * By default it only reads: GetTimestamp, the unique identifier, and
  * ReadType, ReadSize and ReadObject of the first objects ReadIDList
@@ -31,7 +32,8 @@
  * pair; nothing else), prints the object's attributes, reads the public
  * key, runs ECDH, tries to sign, which the set does not allow and the
  * chip should refuse, and deletes the pair. The set is one the library
- * takes only because it leaves the pair deletable. Run the image with
+ * takes only because it leaves the pair deletable. This image alone is
+ * built with SE050_UNVERIFIED. Run the image with
  * VERIFY_KEYS first: this one builds on the commands that one shows.
  *
  * The report leaves out what names the part (the unique identifier, the

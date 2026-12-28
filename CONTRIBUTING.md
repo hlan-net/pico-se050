@@ -72,10 +72,10 @@ A new command may join the library unverified, so that it does not wait
 for someone with a part, and is worked through later. An unverified
 command:
 
-1. is declared in `src/se050_unverified.h`, not in `src/se050_apdu.h`,
-   and is compiled only when `SE050_UNVERIFIED` is defined (CMake:
-   `PICO_SE050_UNVERIFIED=ON`, default OFF). The default build holds
-   verified commands only;
+1. is declared in `src/se050_unverified.h`, not in `src/se050_apdu.h`
+   or `src/se050_p256.h`, and is compiled only when `SE050_UNVERIFIED`
+   is defined (CMake: `PICO_SE050_UNVERIFIED=ON`, default OFF). The default build holds
+   verified commands only, and `test/check_default.sh` checks it;
 2. has a row in `docs/status.md`, and says "unverified" in its comment
    and in the changelog entry that adds it;
 3. meets every other rule here: a source for each byte, tests against

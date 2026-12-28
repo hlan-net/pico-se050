@@ -130,25 +130,25 @@ static bool is_read_only(const uint8_t *c, size_t n) {
   return false;
 }
 
-/* The read commands of se050_unverified.h, byte by byte, written
+/* The four reads added in 0.4.0 (se050_apdu.h), byte by byte, written
  * here again from the same sources (docs/se050.md, "More reads, and
  * the P-256 key commands"):
  * ReadObject of a whole object (80 02 00 00, extended Lc and Le, no offset
  * and no length), ReadType (P2 26h), ReadSize (P2 07h) and GetTimestamp
  * (80 04 00 3D 00). Only the identifier may vary. */
-static const uint8_t unv_object_head[9] = {0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x06, 0x41, 0x04};
-static const uint8_t unv_type[7] = {0x80, 0x02, 0x00, 0x26, 0x06, 0x41, 0x04};
-static const uint8_t unv_size[7] = {0x80, 0x02, 0x00, 0x07, 0x06, 0x41, 0x04};
-static const uint8_t unv_time[5] = {0x80, 0x04, 0x00, 0x3D, 0x00};
+static const uint8_t read_object_head[9] = {0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x06, 0x41, 0x04};
+static const uint8_t read_type_head[7] = {0x80, 0x02, 0x00, 0x26, 0x06, 0x41, 0x04};
+static const uint8_t read_size_head[7] = {0x80, 0x02, 0x00, 0x07, 0x06, 0x41, 0x04};
+static const uint8_t get_time[5] = {0x80, 0x04, 0x00, 0x3D, 0x00};
 
-static bool is_unverified_read(const uint8_t *c, size_t n) {
-  if (n == 5) return !memcmp(c, unv_time, 5);
-  if (n == 11) return !memcmp(c, unv_type, 7) || !memcmp(c, unv_size, 7);
-  if (n == 15) return !memcmp(c, unv_object_head, 9) && c[13] == 0x00 && c[14] == 0x00;
+static bool is_object_read(const uint8_t *c, size_t n) {
+  if (n == 5) return !memcmp(c, get_time, 5);
+  if (n == 11) return !memcmp(c, read_type_head, 7) || !memcmp(c, read_size_head, 7);
+  if (n == 15) return !memcmp(c, read_object_head, 9) && c[13] == 0x00 && c[14] == 0x00;
   return false;
 }
 
-/* The key commands of se050_unverified.h, byte by byte, written
+/* The key commands (se050_p256.h), byte by byte, written
  * here again: WriteECKey generating a pair on NIST P-256 (80 01 61 00,
  * the identifier, 42 01 03), ECDSASign and ECDSAVerify of a SHA-256
  * digest (80 03 0C 09 and 0A; 42 01 21, 43 20, and for verify 45 and the
@@ -169,7 +169,8 @@ static bool user_range(const uint8_t *p) {
   return id >= 0x00000001 && id <= 0x7BFFFFFF;
 }
 
-/* WriteECKey generating a P-256 pair with a policy set: 80 01 61 00, Lc,
+/* The unverified command (se050_unverified.h), written here again too:
+ * WriteECKey generating a P-256 pair with a policy set: 80 01 61 00, Lc,
  * 11 and the set, 41 04 and the identifier, 42 01 03. The set as this
  * library may send it to a real chip, written here again from AN12413
  * (tables 8 to 11) and the two implementations: one to four policies of
@@ -217,7 +218,7 @@ static bool is_generate_with_policy(const uint8_t *c, size_t n) {
 
 /* 0 if c is none of them; otherwise 1 generate, 2 sign, 3 verify, 4 ECDH,
  * 5 delete, 6 generate with a policy. */
-static int unverified_key_kind(const uint8_t *c, size_t n) {
+static int key_kind(const uint8_t *c, size_t n) {
   if (is_generate_with_policy(c, n)) return 6;
   if (n == 14 && !memcmp(c, key_gen_head, 7) && !memcmp(c + 11, key_gen_tail, 3) && user_range(c + 7)) return 1;
   if (n == 48 && !memcmp(c, key_sign_head, 7) && !memcmp(c + 11, key_algo_digest, 5)) return 2;
@@ -342,6 +343,8 @@ static bool scp_unwrap(const struct fake_se050 *f, const uint8_t *b, size_t n, u
 /* The commands that may reach the real chip, in the clear or (inner) in
  * the channel. */
 static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n, bool inner) {
+  int kind;
+
   if (!inner && n == 22)
     return b[0] == 0x00 && b[1] == 0xA4 && b[2] == 0x04 && b[3] == 0x00 && b[4] == 16 && !memcmp(b + 5, aid, 16) &&
            b[21] == 0x00;
@@ -360,8 +363,9 @@ static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n,
 
     return scp_unwrap(f, b, n, plain, &pn, mcv, counter) && apdu_allowed(f, plain, pn, true);
   }
-  if (is_read_only(b, n)) return true;
-  if (f->unverified && (is_unverified_read(b, n) || unverified_key_kind(b, n))) return true;
+  if (is_read_only(b, n) || is_object_read(b, n)) return true;
+  kind = key_kind(b, n);
+  if (kind == 6 ? f->unverified : kind != 0 && f->key_cmds) return true;
   return f->ext_allowed && f->ext_allowed(f->ext_ctx, b, n);
 }
 
@@ -519,13 +523,13 @@ static void forget_id(struct fake_se050 *f, uint32_t id) {
   }
 }
 
-/* The answers to the key commands of se050_unverified.h. This model's choices, where
+/* The answers to the key commands. This model's choices, where
  * the sources say nothing: generating over a pair makes a new pair in its
  * place; over another object, 6986; with no room, 6A84; a key command for
  * an object that is not a key pair of this model, and deleting an object
  * that is not there, 6985. */
-static size_t unverified_key(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
-  int kind = unverified_key_kind(c, len), k;
+static size_t key_command(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
+  int kind = key_kind(c, len), k;
   /* the access rule each kind needs: generating again, signing, verifying, key agreement, deleting */
   static const uint32_t needs[6] = {0, 0x00080000, 0x10000000, 0x08000000, 0x04000000, POLICY_DELETE};
   /* where the identifier is: after an extended Lc for ECDH, after the policy set for kind 6 */
@@ -623,10 +627,10 @@ static size_t unverified_key(struct fake_se050 *f, const uint8_t *c, size_t len,
   }
 }
 
-/* The answers to the read commands of se050_unverified.h. For an object that is not
+/* The answers to the four reads added in 0.4.0. For an object that is not
  * there: 6985, and for ReadObject of one that has no contents in this
  * model: 6986; both are this model's choices, the sources do not say. */
-static size_t unverified_read(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
+static size_t object_read(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
   size_t i = 0, n;
   uint32_t id;
   bool own;
@@ -801,8 +805,8 @@ static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_
     memcpy(p + i, ((const uint8_t[]){0, 0, 0, 1}), 4);
     return i + 4;
   }
-  if (is_unverified_read(c, len)) return unverified_read(f, c, len, p, sw);
-  if (unverified_key_kind(c, len)) return unverified_key(f, c, len, p, sw);
+  if (is_object_read(c, len)) return object_read(f, c, len, p, sw);
+  if (key_kind(c, len)) return key_command(f, c, len, p, sw);
   *known = false;
   return 0;
 }

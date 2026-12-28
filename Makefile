@@ -7,7 +7,7 @@ CFLAGS  += -std=c11 -Wall -Wextra -Werror -Isrc -Itest
 SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 
 LIB_SRC  = src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c src/se050_p256.c
-# Unverified commands (se050_unverified.h; none now) are tested against the
+# Unverified commands (se050_unverified.h) are tested against the
 # model like the rest; an application gets them only by asking.
 UNV_SRC  = src/se050_unverified.c
 TEST_SRC = test/test_se050.c test/fake_se050.c
@@ -79,7 +79,8 @@ $(BUILD)/se050_info_model: examples/linux_info/main.c $(LINUX_FAKE) $(LINUX_SRC)
 # compiles to nothing without SE050_UNVERIFIED, and defines no se050_
 # symbol; the header refuses to be included; and none of the library's
 # other files defines a command that the header declares or that
-# docs/status.md has as unverified (test/check_default.sh).
+# docs/status.md has as unverified (test/check_default.sh). With
+# SE050_UNVERIFIED, all that the header declares is there.
 test-default: | $(BUILD)
 	@mkdir -p $(BUILD)/default
 	@for f in $(LIB_SRC); do $(CC) $(CFLAGS) -c -o $(BUILD)/default/$$(basename $$f .c).o $$f || exit 1; done
@@ -88,9 +89,17 @@ test-default: | $(BUILD)
 	@if nm $(BUILD)/unverified_off.o | grep -q se050_; then echo "se050_unverified.c defines symbols without SE050_UNVERIFIED"; exit 1; fi
 	@if echo '#include "se050_unverified.h"' | $(CC) $(CFLAGS) -fsyntax-only -x c - 2>/dev/null; then echo "se050_unverified.h compiles without SE050_UNVERIFIED"; exit 1; fi
 	@echo "default build: no unverified command"
+	$(CC) $(CFLAGS) -DSE050_UNVERIFIED -c -o $(BUILD)/unverified_on.o src/se050_unverified.c
+	sh test/check_default.sh --unverified $(BUILD)/default/*.o $(BUILD)/unverified_on.o
 
-# The run of examples/pico_verify, against the model, with sanitizers.
+# The run of examples/pico_verify, against the model, with sanitizers: as
+# built from the default library, and with the unverified commands, which
+# VERIFY_POLICY needs.
 test-verify: | $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) -Iexamples/pico_verify -o $(BUILD)/test_verify_default test/test_verify.c \
+	  examples/pico_verify/verify_run.c test/fake_se050.c $(LIB_SRC)
+	$(BUILD)/test_verify_default > $(BUILD)/test_verify_default.log || { cat $(BUILD)/test_verify_default.log; exit 1; }
+	@tail -n 1 $(BUILD)/test_verify_default.log
 	$(CC) $(CFLAGS) $(SAN) -DSE050_UNVERIFIED -Iexamples/pico_verify -o $(BUILD)/test_verify test/test_verify.c \
 	  examples/pico_verify/verify_run.c test/fake_se050.c $(LIB_SRC) $(UNV_SRC)
 	$(BUILD)/test_verify > $(BUILD)/test_verify.log || { cat $(BUILD)/test_verify.log; exit 1; }

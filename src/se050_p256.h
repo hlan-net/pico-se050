@@ -58,10 +58,11 @@
  *    again, and it is NOT what a key that guards something wants.
  *  - A POLICY IS FIXED WHEN THE OBJECT IS CREATED and cannot be changed
  *    afterwards (AN12413: "A policy set can be specified when creating an
- *    object and it is not modifiable"). There is no way here to give
- *    one: a policy can also forbid deleting, which cannot be undone, so
- *    policies wait for their own work (CONTRIBUTING.md). A key that needs
- *    its own rules must then be made anew, not converted.
+ *    object and it is not modifiable"). se050_p256_generate gives none;
+ *    se050_p256_generate_with_policy (se050_unverified.h: not run on a
+ *    part, and not in the default build) gives one, and takes only a
+ *    policy that leaves the pair deletable. A key that needs other rules
+ *    must be made anew, not converted.
  *
  * Generating a pair, and deleting an object, use up write cycles of the
  * chip's flash; neither belongs in a loop.

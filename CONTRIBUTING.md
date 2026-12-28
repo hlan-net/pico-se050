@@ -106,6 +106,9 @@ session, or changes the chip in any other way:
    the Platform SCP03 keys with PUT KEY, locking, a policy that forbids
    deletion, anything that uses up a counter of the chip for good) does
    not join the library even as unverified until it has run on a part.
+   So a command that takes a policy set takes only one that leaves the
+   object deletable by anyone (`se050_policy_encode`,
+   `src/se050_unverified.h`), and the model's list holds the same rule.
 
 DeleteAll (`80 04 00 2A`) is never sent. DeleteObject (`80 04 00 28`) is
 sent only for one identifier the caller names, and never for an

@@ -4,7 +4,9 @@
  * on request, the key commands (se050_p256.h) on an SE050 on I2C1 and
  * prints a report on USB serial, for the "Ran on a part" issue form. A run
  * of this verified them on an SE050E2 (docs/status.md); a run on another
- * part adds that part.
+ * part adds that part. With VERIFY_POLICY it runs the unverified command of
+ * se050_unverified.h, which has not run on a part: a run of that is what
+ * turns its row from unverified to verified.
  *
  * By default it only reads: GetTimestamp, the unique identifier, and
  * ReadType, ReadSize and ReadObject of the first objects ReadIDList
@@ -23,6 +25,16 @@
  * deleting, the pair stays on the chip and later runs will not touch it;
  * an image built with -DVERIFY_CLEANUP=ON deletes object VERIFY_KEY_ID,
  * and nothing else, if it is there.
+ *
+ * Built with -DVERIFY_POLICY=ON it CHANGES THE CHIP too, in the same way
+ * and under the same identifier: it generates a pair WITH A POLICY SET
+ * (all other users may agree on a key, read the public key and delete the
+ * pair; nothing else), prints the object's attributes, reads the public
+ * key, runs ECDH, tries to sign, which the set does not allow and the
+ * chip should refuse, and deletes the pair. The set is one the library
+ * takes only because it leaves the pair deletable. This image alone is
+ * built with SE050_UNVERIFIED. Run the image with
+ * VERIFY_KEYS first: this one builds on the commands that one shows.
  *
  * The report leaves out what names the part (the unique identifier, the
  * contents of the objects NXP provisioned) unless built with

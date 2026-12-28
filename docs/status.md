@@ -12,8 +12,9 @@ other.
   as the code, so this shows that the code does what it intends, not
   that the chip agrees. Unverified commands are declared in
   `src/se050_unverified.h` and are left out of the build unless
-  `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`). No
-  command is unverified now; paths of the transport and the channel are.
+  `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`). One
+  command is unverified now, `se050_p256_generate_with_policy`; so are
+  paths of the transport and the channel.
 
 A row is verified for the parts it names, not for every SE050. A report
 from another part, another applet version or another microcontroller is
@@ -55,9 +56,19 @@ afterwards with no change of logic.
 | `se050_p256_ecdh` | uses a key | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same; with the curve's base point |
 | `se050_delete_object` | **yes**: deletes an object | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same |
 
+## Unverified commands
+
+In `src/se050_unverified.h`, built only with `SE050_UNVERIFIED`. What to
+look for on a part is in `docs/se050.md`, "Policies".
+
+| Function | Changes the chip | Level | Part, applet | Since | Seen |
+|---|---|---|---|---|---|
+| `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | unverified | | Unreleased | only sets that leave the pair deletable by anyone are sent; the policy's rules are from AN12413 for the SE050, not the SE050E |
+
 A sensible order on another part: the ones that only read first; then
 generate, public key, sign, verify, ECDH and delete, with one identifier
-of your own, checking with `se050_check_object_exists` before and after.
+of your own, checking with `se050_check_object_exists` before and after;
+and only then a pair with a policy set, which builds on all of them.
 
 ## Platform SCP03
 
@@ -89,11 +100,14 @@ leave them out.
 
 To verify a row: run it on your part and open a "Ran on a part" issue
 with the output. `examples/pico_verify` does that for the commands of
-"More reads, and the P-256 key commands" on a Pico and prints the report
-to paste: the commands that only read by default, and the key commands
-when built with `-DVERIFY_KEYS=ON` (that image generates a key pair, uses it and deletes
-it again; read the top of its `main.c` first). The release's files
-include both images, `pico_se050_verify` and `pico_se050_verify_keys`. A pull request then
+"More reads, and the P-256 key commands" and "Unverified commands" on a
+Pico and prints the report to paste: the commands that only read by default, the key commands when
+built with `-DVERIFY_KEYS=ON` (that image generates a key pair, uses it
+and deletes it again; read the top of its `main.c` first), and a pair
+with a policy set when built with `-DVERIFY_POLICY=ON`, which also
+builds in the unverified command. The release's files include the three
+images, `pico_se050_verify`, `pico_se050_verify_keys` and
+`pico_se050_verify_policy`. A pull request then
 records what the chip answered in `docs/se050.md`, changes the row here
 to verified with the part, applet version and date, and, once every
 function of a group is verified, moves its declarations from

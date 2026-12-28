@@ -11,7 +11,8 @@ The commands that joined unverified in 0.4.0 have run on a part and are
 in the default build. **The default build now holds commands that change
 the chip** (`src/se050_p256.h`), and the public interface is larger by
 the eleven functions below. Nothing calls them unless the application
-does.
+does. One new command joins unverified, out of the default build:
+generating a key pair with a policy set.
 
 ### Added
 
@@ -25,7 +26,24 @@ does.
   the library's files itself adds `src/se050_p256.c` if it uses them.
 - `test/check_default.sh`: fails if the default build holds a command
   that `src/se050_unverified.h` declares or `docs/status.md` has as
-  unverified.
+  unverified; with `--unverified`, if a build with `SE050_UNVERIFIED`
+  lacks one that the header declares.
+- **Unverified**: policies, the rules for an object's use, and
+  `se050_p256_generate_with_policy`, which has the chip generate an EC
+  key pair on NIST P-256 with a policy set (`src/se050_unverified.h`,
+  `SE050_ALLOW_*`, `se050_policy_encode`). A policy set is given when
+  the object is created and stays with it for good. **Not run on a
+  part**, and written from NXP's AN12413 for the SE050, not the SE050E.
+  The library sends only a set that leaves the object deletable by
+  anyone, and never `REQUIRE_SM`, `REQUIRE_PCR_VALUE` or `FORBID_ALL`:
+  what could not be undone on the part waits for a run on one.
+  `examples/pico_verify` built with `-DVERIFY_POLICY=ON` generates such
+  a pair, tries what the set allows and what it does not, and deletes
+  it; the image is `pico_se050_verify_policy`. `docs/se050.md`,
+  "Policies", has the bytes and what to look for, and "A key that
+  guards other keys" how a pair made in the chip keeps secrets stored
+  outside it. The chip does not generate AES keys, so there is no
+  command for them.
 
 ### Changed
 
@@ -34,11 +52,12 @@ does.
   ([#23](https://github.com/hlan-net/pico-se050/issues/23)).
   `docs/se050.md`, "More reads, and the P-256 key commands", has what the
   chip answered and what is still open. The move changed no logic.
-- `src/se050_unverified.h` declares no command now and includes the two
+- `src/se050_unverified.h` no longer declares them, and includes the two
   headers above, so code written for 0.4.0 with `SE050_UNVERIFIED` still
-  builds. The switch stays for the next unverified command.
+  builds. What it declares now is the policies, above.
 - `examples/pico_verify` is built from the default library, without
-  `PICO_SE050_UNVERIFIED`.
+  `PICO_SE050_UNVERIFIED`, unless `-DVERIFY_POLICY=ON` asks for the
+  unverified command.
 
 ## [0.4.0] - 2026-12-27
 

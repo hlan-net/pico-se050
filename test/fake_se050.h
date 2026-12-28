@@ -40,9 +40,14 @@
  * an identifier from 00000001h to 7BFFFFFFh, and ECDSASign, ECDSAVerify
  * and ECDH with the bytes of se050_p256.h. The list is written here again,
  * byte by byte, not taken from se050_apdu.c or se050_p256.c. DeleteAll
- * (80 04 00 2A) is on no list. A test that sends another command on
- * purpose sets any_apdu. An unverified command, when one joins, gets a
- * switch of its own.
+ * (80 04 00 2A) is on no list. The unverified command of
+ * se050_unverified.h, WriteECKey generating a pair with a policy set, is on
+ * the list only while the test sets `unverified`, as an application gets it
+ * only by defining SE050_UNVERIFIED; and then only with a set in which all
+ * other users (00000000h) may delete the object and no rule is REQUIRE_SM,
+ * REQUIRE_PCR_VALUE or FORBID_ALL. The model keeps the set and answers 6986
+ * to what it does not allow. A test that sends another command on purpose
+ * sets any_apdu.
  */
 #ifndef FAKE_SE050_H
 #define FAKE_SE050_H
@@ -106,6 +111,7 @@ struct fake_se050 {
    * answers is written from the same sources as the code, and its choices
    * where they say nothing are marked in fake_se050.c. */
   bool key_cmds;             /* the test runs the key commands: they may be sent (see above) */
+  bool unverified;           /* the test runs the unverified command: it may be sent (see above) */
   uint32_t obj_id;           /* one object with contents, if obj_data is set: it must be among ids */
   const uint8_t *obj_data;   /* ... what ReadObject answers for it */
   size_t obj_len;            /* ... and its length, which ReadSize answers */
@@ -124,6 +130,8 @@ struct fake_se050 {
    * whether a signature is the one ECDSASign gave. */
   uint32_t keys[FAKE_SE050_KEYS]; /* the key pairs generated, also among ids */
   uint8_t key_gen[FAKE_SE050_KEYS]; /* how many times each was generated: a new pair differs */
+  uint8_t key_policy[FAKE_SE050_KEYS][36]; /* the policy set each was made with, as sent */
+  uint8_t key_policy_len[FAKE_SE050_KEYS]; /* ... and its length; 0: none, the default policy */
   unsigned nkeys;
   uint8_t sig_len;           /* if not 0: ECDSASign answers a signature of this many bytes, not 70 */
   uint8_t secret_len;        /* if not 0: ECDH answers a secret of this many bytes, not 32 */
@@ -179,6 +187,7 @@ struct fake_se050 {
   unsigned curve_cmds, mem_cmds, idlist_cmds, exist_cmds, attr_cmds;
   unsigned object_cmds, type_cmds, size_cmds, time_cmds; /* those commands taken */
   unsigned gen_cmds, sign_cmds, verify_cmds, ecdh_cmds, delete_cmds;
+  unsigned policy_cmds;            /* WriteECKey with a policy set taken */
   unsigned forbidden;              /* blocks written to it that are not on the list of allowed ones */
   uint8_t forbidden_pcb;           /* the PCB of the last of them */
   unsigned midchain_i_blocks;      /* I-blocks that arrived while a chained answer was unfinished */

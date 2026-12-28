@@ -72,10 +72,10 @@ bus.
    (`src/se050_scp03.c`). Next: changing the platform keys to the
    application's own (PUT KEY), planned for 0.7.0.
 2. **EC key commands**: generate an EC P-256 key pair, read its public
-   key, sign and verify a digest, ECDH, and delete the key. Written and
-   tested against the model, as unverified commands
-   (`src/se050_unverified.h`), and released so in 0.4.0. Next: a run on
-   a part, command by command (`docs/status.md`).
+   key, sign and verify a digest, ECDH, and delete the key. Released
+   as unverified commands in 0.4.0, and run on an SE050E2 on 2026-12-28
+   (`docs/status.md`). Next: moving them out of
+   `src/se050_unverified.h`, into the default build.
 3. **Policies**, and generating an EC P-256 key with one: not started.
    Next, for 0.5.0.
 4. **PIN sessions**: not started. For 0.6.0.

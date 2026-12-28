@@ -131,7 +131,8 @@ static bool is_read_only(const uint8_t *c, size_t n) {
 }
 
 /* The unverified read commands (se050_unverified.h), byte by byte, written
- * here again from the same sources (docs/se050.md, "Unverified commands"):
+ * here again from the same sources (docs/se050.md, "More reads, and
+ * the P-256 key commands"):
  * ReadObject of a whole object (80 02 00 00, extended Lc and Le, no offset
  * and no length), ReadType (P2 26h), ReadSize (P2 07h) and GetTimestamp
  * (80 04 00 3D 00). Only the identifier may vary. */

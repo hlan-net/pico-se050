@@ -7,6 +7,20 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+### Changed
+
+- The commands that joined unverified in 0.4.0 are **verified** on an
+  SE050E2 (applet 7.2.0, OM-SE050ARD-E board): `se050_read_object`,
+  `se050_read_unique_id`, `se050_read_type`, `se050_read_size`,
+  `se050_get_timestamp`, `se050_p256_generate`,
+  `se050_p256_public_key`, `se050_p256_sign`, `se050_p256_verify`,
+  `se050_p256_ecdh` and `se050_delete_object`
+  ([#23](https://github.com/hlan-net/pico-se050/issues/23)).
+  `docs/se050.md`, "More reads, and the P-256 key commands", has what
+  the chip answered and what is still open. Their code is unchanged: they are
+  still declared in `src/se050_unverified.h` and built only with
+  `SE050_UNVERIFIED`.
+
 ## [0.4.0] - 2026-12-27
 
 The interface is tidied, and the first unverified commands join: more

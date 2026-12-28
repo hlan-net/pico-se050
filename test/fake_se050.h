@@ -41,7 +41,11 @@
  * So are the unverified key commands: WriteECKey generating a P-256 pair
  * and DeleteSecureObject, both only for an identifier from 00000001h to
  * 7BFFFFFFh, and ECDSASign, ECDSAVerify and ECDH with the bytes of
- * se050_unverified.h. DeleteAll (80 04 00 2A) is on no list. A test that sends another command on purpose
+ * se050_unverified.h; and WriteECKey generating such a pair with a policy
+ * set, only one in which all other users (00000000h) may delete the
+ * object and no rule is REQUIRE_SM, REQUIRE_PCR_VALUE or FORBID_ALL: the
+ * model keeps the set and answers 6986 to what it does not allow.
+ * DeleteAll (80 04 00 2A) is on no list. A test that sends another command on purpose
  * sets any_apdu.
  */
 #ifndef FAKE_SE050_H
@@ -124,6 +128,8 @@ struct fake_se050 {
    * whether a signature is the one ECDSASign gave. */
   uint32_t keys[FAKE_SE050_KEYS]; /* the key pairs generated, also among ids */
   uint8_t key_gen[FAKE_SE050_KEYS]; /* how many times each was generated: a new pair differs */
+  uint8_t key_policy[FAKE_SE050_KEYS][36]; /* the policy set each was made with, as sent */
+  uint8_t key_policy_len[FAKE_SE050_KEYS]; /* ... and its length; 0: none, the default policy */
   unsigned nkeys;
   uint8_t sig_len;           /* if not 0: ECDSASign answers a signature of this many bytes, not 70 */
   uint8_t secret_len;        /* if not 0: ECDH answers a secret of this many bytes, not 32 */
@@ -179,6 +185,7 @@ struct fake_se050 {
   unsigned curve_cmds, mem_cmds, idlist_cmds, exist_cmds, attr_cmds;
   unsigned object_cmds, type_cmds, size_cmds, time_cmds; /* the unverified commands taken */
   unsigned gen_cmds, sign_cmds, verify_cmds, ecdh_cmds, delete_cmds;
+  unsigned policy_cmds;            /* WriteECKey with a policy set taken */
   unsigned forbidden;              /* blocks written to it that are not on the list of allowed ones */
   uint8_t forbidden_pcb;           /* the PCB of the last of them */
   unsigned midchain_i_blocks;      /* I-blocks that arrived while a chained answer was unfinished */

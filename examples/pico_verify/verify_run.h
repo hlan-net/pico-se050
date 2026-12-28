@@ -16,9 +16,10 @@
 #define VERIFY_KEYS  0x02 /* generate a key pair, use it and delete it: CHANGES THE CHIP */
 #define VERIFY_SHOW_IDENTITY 0x04 /* print the unique identifier and whole objects, which name the part */
 #define VERIFY_CLEANUP 0x08 /* delete object VERIFY_KEY_ID if a run that stopped early left it: CHANGES THE CHIP */
+#define VERIFY_POLICY 0x10 /* generate a key pair with a policy set, try it and delete it: CHANGES THE CHIP */
 
-/* The identifier the key pair of VERIFY_KEYS is made under, in the range
- * left to the application. The run does not touch it if it exists. */
+/* The identifier the key pair of VERIFY_KEYS, and after it that of
+ * VERIFY_POLICY, is made under, in the range left to the application. The run does not touch it if it exists. */
 #ifndef VERIFY_KEY_ID
 #define VERIFY_KEY_ID 0x7B5E0500u
 #endif

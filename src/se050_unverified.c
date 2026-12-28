@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * See se050_unverified.h: commands that have NOT run on a part.
+ * See se050_unverified.h: commands left out of the default build.
  *
  * Written for this project; no code was copied. The command bytes were
  * read on 2026-12-25 in the two implementations se050_apdu.c names, at
- * the same commits ([P&T] 7102413e, [NK] ac7bd0ec), and nothing here has
- * been checked on a chip. Each field with where it is in [P&T]
+ * the same commits ([P&T] 7102413e, [NK] ac7bd0ec), and every
+ * command but WriteECKey with a policy set, which has not run on a part,
+ * was answered with 9000 by an SE050E2 on 2026-12-28 (docs/se050.md). Each field with where it is in [P&T]
  * (hostlib/hostLib/inc/se05x_enums.h: kSE05x_AppletResID_UNIQUE_ID line
  * 46, kSE05x_INS_READ 116, kSE05x_INS_MGMT 120, kSE05x_P1_DEFAULT 144,
  * kSE05x_P2_DEFAULT 173, kSE05x_P2_SIZE 176, kSE05x_P2_TYPE 202,
@@ -33,7 +34,8 @@
  *    Se05x_API_ReadSize (line 1378) through _Case4: no Le. [NK] read_size
  *    (line 361), Le "Max". The answer's tag 41h: [P&T] reads two bytes
  *    (tlvGet_U16), [NK] eight (Be<u64>). THE SOURCES DISAGREE; two, four
- *    and eight bytes are taken. TO BE CHECKED on a part.
+ *    and eight bytes are taken. The part's answer was one of these; which
+ *    is TO BE CHECKED.
  *  - GetTimestamp: 80 04 00 3D, then 00. [P&T] Se05x_API_GetTimestamp
  *    (line 3754) through _Case2: no data and the single 00. [NK]
  *    get_timestamp (line 964), Le 14h. The answer: tag 41h with 12 bytes

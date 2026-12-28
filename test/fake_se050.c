@@ -130,8 +130,9 @@ static bool is_read_only(const uint8_t *c, size_t n) {
   return false;
 }
 
-/* The unverified read commands (se050_unverified.h), byte by byte, written
- * here again from the same sources (docs/se050.md, "Unverified commands"):
+/* The read commands of se050_unverified.h, byte by byte, written
+ * here again from the same sources (docs/se050.md, "More reads, and
+ * the P-256 key commands"):
  * ReadObject of a whole object (80 02 00 00, extended Lc and Le, no offset
  * and no length), ReadType (P2 26h), ReadSize (P2 07h) and GetTimestamp
  * (80 04 00 3D 00). Only the identifier may vary. */
@@ -147,7 +148,7 @@ static bool is_unverified_read(const uint8_t *c, size_t n) {
   return false;
 }
 
-/* The unverified key commands (se050_unverified.h), byte by byte, written
+/* The key commands of se050_unverified.h, byte by byte, written
  * here again: WriteECKey generating a pair on NIST P-256 (80 01 61 00,
  * the identifier, 42 01 03), ECDSASign and ECDSAVerify of a SHA-256
  * digest (80 03 0C 09 and 0A; 42 01 21, 43 20, and for verify 45 and the
@@ -518,7 +519,7 @@ static void forget_id(struct fake_se050 *f, uint32_t id) {
   }
 }
 
-/* The answers to the unverified key commands. This model's choices, where
+/* The answers to the key commands of se050_unverified.h. This model's choices, where
  * the sources say nothing: generating over a pair makes a new pair in its
  * place; over another object, 6986; with no room, 6A84; a key command for
  * an object that is not a key pair of this model, and deleting an object
@@ -622,7 +623,7 @@ static size_t unverified_key(struct fake_se050 *f, const uint8_t *c, size_t len,
   }
 }
 
-/* The answers to the unverified read commands. For an object that is not
+/* The answers to the read commands of se050_unverified.h. For an object that is not
  * there: 6985, and for ReadObject of one that has no contents in this
  * model: 6986; both are this model's choices, the sources do not say. */
 static size_t unverified_read(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {

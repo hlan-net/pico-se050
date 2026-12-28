@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * UNVERIFIED commands: written from the sources and tested against the
- * model (test/fake_se050.c) only. NONE OF THEM HAS RUN ON A PART. The
- * model is written from the same sources as this code, so the tests show
- * that the code does what it intends, not that the chip agrees.
+ * Commands that joined the library UNVERIFIED: written from the sources
+ * and tested against the model (test/fake_se050.c) only. All but one have
+ * since run on one part, an SE050E2 with applet 7.2.0 (2026-12-28,
+ * docs/se050.md), and have not been moved out of this header yet. WriteECKey
+ * WITH A POLICY SET ("Policies" below) HAS NOT RUN ON A PART.
  * CONTRIBUTING.md, "Verified and unverified", has the rules, and
  * docs/status.md a row for each command with what is still to be seen.
  *
@@ -33,7 +34,8 @@
  *   WriteECKey with a policy set   80 01 61 00 <Lc> 11 <n> <policy set, n bytes> 41 04 <identifier> 42 01 03
  *
  * Only the fields in angle brackets vary. The bytes and their sources are
- * in se050_unverified.c and docs/se050.md, "Unverified commands".
+ * in se050_unverified.c and docs/se050.md, "More reads, and the
+ * P-256 key commands".
  *
  * They go through a Platform SCP03 channel when one is attached, as the
  * commands of se050_apdu.h do, need the answer buffer of se050_set_buffer,
@@ -47,7 +49,7 @@
 #define SE050_UNVERIFIED_H
 
 #ifndef SE050_UNVERIFIED
-#error "se050_unverified.h: these commands have not run on a part. Define SE050_UNVERIFIED (CMake: PICO_SE050_UNVERIFIED=ON) to build them; see docs/status.md."
+#error "se050_unverified.h: these commands are not in the default build. Define SE050_UNVERIFIED (CMake: PICO_SE050_UNVERIFIED=ON) to build them; see docs/status.md."
 #endif
 
 #include <stddef.h>
@@ -91,8 +93,10 @@ int se050_read_unique_id(struct se050_t1 *t, uint8_t uid[SE050_UNIQUE_ID_LEN], u
  * caller must not take for either). */
 int se050_read_type(struct se050_t1 *t, uint32_t id, uint8_t *type, uint8_t *transient, uint16_t *sw);
 
-/* ReadSize: the object's size in bytes. [P&T] reads tag 41h as two bytes,
- * [NK] as eight; two, four and eight are taken, big-endian. */
+/* ReadSize: the object's size in bytes, as the chip counts it: for an EC
+ * key on P-256 the part said 32, though ReadObject gives 65 bytes. [P&T]
+ * reads tag 41h as two bytes, [NK] as eight; two, four and eight are taken,
+ * big-endian. */
 int se050_read_size(struct se050_t1 *t, uint32_t id, uint64_t *size, uint16_t *sw);
 
 /* GetTimestamp: the SE050_TIMESTAMP_LEN bytes of tag 41h to ts, as they
@@ -102,7 +106,7 @@ int se050_get_timestamp(struct se050_t1 *t, uint8_t ts[SE050_TIMESTAMP_LEN], uin
 /* ---- Keys: an EC key pair on NIST P-256 ---------------------------------
  *
  * THESE CHANGE THE CHIP (generate, delete) OR USE A KEY ON IT (sign,
- * verify, ECDH), and none has run on a part. What follows from
+ * verify, ECDH). What follows from
  * CONTRIBUTING.md, "Commands that change the chip":
  *
  *  - Each is put on the bus AT MOST ONCE. When the transport cannot tell
@@ -197,6 +201,8 @@ int se050_p256_ecdh(struct se050_t1 *t, uint32_t id, const uint8_t peer[SE050_P2
 int se050_delete_object(struct se050_t1 *t, uint32_t id, uint16_t *sw);
 
 /* ---- Policies: what may be done with an object, and by whom -------------
+ *
+ * UNVERIFIED: not run on a part.
  *
  * A policy set is given WHEN THE OBJECT IS CREATED and cannot be changed
  * afterwards (AN12413 3.7.1.1). It is a list of rules, each naming a user

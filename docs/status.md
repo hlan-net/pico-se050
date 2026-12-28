@@ -10,9 +10,11 @@ other.
 - **Unverified**: written from the sources and tested against the model
   (`test/fake_se050.c`) only. The model is written from the same sources
   as the code, so this shows that the code does what it intends, not
-  that the chip agrees. Unverified functions are declared in
+  that the chip agrees. Unverified commands are declared in
   `src/se050_unverified.h` and are left out of the build unless
-  `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`).
+  `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`). One
+  command is unverified now, `se050_p256_generate_with_policy`; so are
+  paths of the transport and the channel.
 
 A row is verified for the parts it names, not for every SE050. A report
 from another part, another applet version or another microcontroller is
@@ -31,27 +33,30 @@ as welcome as a first one: use the "Ran on a part" issue form.
 | `se050_check_object_exists` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
 | `se050_read_attributes` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same; only attributes without policy bytes seen |
 
-## Unverified commands
+## More reads, and the P-256 key commands
 
-In `src/se050_unverified.h`, built only with `SE050_UNVERIFIED`. What to
-look for on a part is in `docs/se050.md`, "Unverified commands".
+All are declared in `src/se050_unverified.h` and built only with
+`SE050_UNVERIFIED`. All but the last are verified: moving those to a
+header of their own, and so into the default build, is a change of its
+own. They were run in the clear, with `examples/pico_verify`
+([#23](https://github.com/hlan-net/pico-se050/issues/23)).
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
 |---|---|---|---|---|---|
-| `se050_read_object` | no | unverified | | 0.4.0 | |
-| `se050_read_unique_id` | no | unverified | | 0.4.0 | |
-| `se050_read_type` | no | unverified | | 0.4.0 | |
-| `se050_read_size` | no | unverified | | 0.4.0 | the sources disagree on the answer's length |
-| `se050_get_timestamp` | no | unverified | | 0.4.0 | |
-| `se050_p256_generate` | **yes**: creates a key pair | unverified | | 0.4.0 | |
-| `se050_p256_public_key` | no | unverified | | 0.4.0 | |
-| `se050_p256_sign` | uses a key | unverified | | 0.4.0 | not checked off the chip either: the model does no curve arithmetic |
-| `se050_p256_verify` | uses a key | unverified | | 0.4.0 | |
-| `se050_p256_ecdh` | uses a key | unverified | | 0.4.0 | |
-| `se050_delete_object` | **yes**: deletes an object | unverified | | 0.4.0 | |
+| `se050_read_object` | no | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, #23, `docs/se050.md`, "More reads, and the P-256 key commands"; answers up to 549 bytes |
+| `se050_read_unique_id` | no | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same |
+| `se050_read_type` | no | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same |
+| `se050_read_size` | no | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same; 32 for an EC key on P-256; whether the answer is two, four or eight bytes long not seen |
+| `se050_get_timestamp` | no | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same; what the bytes count is not known |
+| `se050_p256_generate` | **yes**: creates a key pair | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same; over an object that exists not tried |
+| `se050_p256_public_key` | no | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same |
+| `se050_p256_sign` | uses a key | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same; the signature verified off the chip |
+| `se050_p256_verify` | uses a key | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same; a good signature and a wrong digest |
+| `se050_p256_ecdh` | uses a key | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same; with the curve's base point |
+| `se050_delete_object` | **yes**: deletes an object | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same |
 | `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | unverified | | Unreleased | only sets that leave the pair deletable by anyone are sent; the policy's rules are from AN12413 for the SE050, not the SE050E |
 
-A sensible order on a part: the four that only read first; then
+A sensible order on another part: the ones that only read first; then
 generate, public key, sign, verify, ECDH and delete, with one identifier
 of your own, checking with `se050_check_object_exists` before and after;
 and only then a pair with a policy set, which builds on all of them.
@@ -73,7 +78,7 @@ and only then a pair with a policy set, which builds on all of them.
 | `se050_t1_resync` | verified | SE050E2 | 0.1.0 | 2026-12-13 |
 | `se050_t1_get_atr` | verified | SE050E2 | 0.1.0 | 2026-12-13, "The ATR" |
 | `se050_t1_soft_reset` | unverified | | 0.1.0 | |
-| Chained answers (M bit) | unverified | | 0.1.0 | |
+| Chained answers (M bit) | unverified | | 0.1.0 | the blocks not seen; `se050_read_object` returned up to 549 bytes whole on 2026-12-28, more than one block holds |
 | R-blocks and retransmission | unverified | | 0.1.0 | no block was damaged on the part |
 | Waiting time extensions | unverified | | 0.1.0 | the part asked for none |
 | A write refused while the chip is busy | unverified | | 0.1.0 | |
@@ -85,8 +90,8 @@ leave them out.
 ## Working through the list
 
 To verify a row: run it on your part and open a "Ran on a part" issue
-with the output. `examples/pico_verify` does that for the unverified
-commands on a Pico and prints the report to paste: the commands that
+with the output. `examples/pico_verify` does that for the commands of
+`src/se050_unverified.h` on a Pico and prints the report to paste: the commands that
 only read by default, and the key commands when built with
 `-DVERIFY_KEYS=ON` (that image generates a key pair, uses it and deletes
 it again; read the top of its `main.c` first), and a pair with a policy

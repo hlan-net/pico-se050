@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Runs the UNVERIFIED commands of pico-se050 (src/se050_unverified.h) on
+ * Runs the commands of src/se050_unverified.h on
  * an SE050 on I2C1 and prints a report on USB serial, for the "Ran on a
  * part" issue form: a run of this on a part is what turns a row of
- * docs/status.md from unverified to verified.
+ * docs/status.md from unverified to verified. The reads and VERIFY_KEYS
+ * have run on an SE050E2 (docs/se050.md); VERIFY_POLICY has not run on a
+ * part.
  *
  * By default it only reads: GetTimestamp, the unique identifier, and
  * ReadType, ReadSize and ReadObject of the first objects ReadIDList

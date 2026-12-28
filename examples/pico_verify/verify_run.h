@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * The run behind examples/pico_verify: the unverified commands
- * (se050_unverified.h), one after another, with a report of what the chip
+ * The run behind examples/pico_verify: the commands of
+ * se050_unverified.h, one after another, with a report of what the chip
  * answered. Apart from main.c so that it runs on any bus, and against the
  * model on the development machine (test/test_verify.c).
  */
@@ -12,7 +12,7 @@
 
 #include "se050_t1.h"
 
-#define VERIFY_READS 0x01 /* the unverified commands that only read */
+#define VERIFY_READS 0x01 /* the commands that only read */
 #define VERIFY_KEYS  0x02 /* generate a key pair, use it and delete it: CHANGES THE CHIP */
 #define VERIFY_SHOW_IDENTITY 0x04 /* print the unique identifier and whole objects, which name the part */
 #define VERIFY_CLEANUP 0x08 /* delete object VERIFY_KEY_ID if a run that stopped early left it: CHANGES THE CHIP */

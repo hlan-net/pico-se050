@@ -73,9 +73,9 @@ bus.
    application's own (PUT KEY), planned for 0.7.0.
 2. **EC key commands**: generate an EC P-256 key pair, read its public
    key, sign and verify a digest, ECDH, and delete the key. Released
-   as unverified commands in 0.4.0, and run on an SE050E2 on 2026-12-28
-   (`docs/status.md`). Next: moving them out of
-   `src/se050_unverified.h`, into the default build.
+   as unverified commands in 0.4.0, run on an SE050E2 on 2026-12-28
+   (`docs/status.md`), and since in the default build
+   (`src/se050_p256.h`).
 3. **Policies**, and generating an EC P-256 key with one: written and
    tested against the model, as unverified commands, for 0.5.0. Only a
    policy that leaves the key deletable by anyone is sent. Next: a run

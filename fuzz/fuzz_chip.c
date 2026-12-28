@@ -2,23 +2,23 @@
 /*
  * Fuzzing: the chip (or whatever sits on the bus in its place) answers
  * every read with bytes taken from the fuzzer's input, and every command
- * of se050_apdu.h and se050_unverified.h is run against it. Whatever comes back, the library must
- * not read or write out of bounds, hang or crash. Then the same through a
+ * of se050_apdu.h and se050_p256.h is run against it. Whatever comes back,
+ * the library must not read or write out of bounds, hang or crash. Then the same through a
  * Platform SCP03 opening and, should it get that far, the channel. Also
  * feeds the input to se050_parse_attributes and to se050_scp03_unwrap
  * directly.
  *
  *   clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc -DSE050_UNVERIFIED \
  *     -o build/fuzz_chip fuzz/fuzz_chip.c src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c \
- *     src/se050_unverified.c
+ *     src/se050_p256.c src/se050_unverified.c
  *   build/fuzz_chip -max_total_time=60
  */
 #include <stdint.h>
 #include <string.h>
 
 #include "se050_apdu.h"
+#include "se050_p256.h"
 #include "se050_scp03.h"
-#include "se050_unverified.h"
 
 struct feed {
   const uint8_t *p;

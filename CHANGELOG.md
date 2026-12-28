@@ -7,8 +7,27 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+The commands that joined unverified in 0.4.0 have run on a part and are
+in the default build. **The default build now holds commands that change
+the chip** (`src/se050_p256.h`), and the public interface is larger by
+the eleven functions below. Nothing calls them unless the application
+does. One new command joins unverified, out of the default build:
+generating a key pair with a policy set.
+
 ### Added
 
+- To `src/se050_apdu.h`, which still only reads: `se050_read_object`,
+  `se050_read_unique_id`, `se050_read_type`, `se050_read_size` and
+  `se050_get_timestamp`.
+- `src/se050_p256.h`, an EC key pair on NIST P-256:
+  `se050_p256_generate`, `se050_p256_public_key`, `se050_p256_sign`,
+  `se050_p256_verify`, `se050_p256_ecdh` and `se050_delete_object`.
+  **Generate and delete change the chip.** An application that compiles
+  the library's files itself adds `src/se050_p256.c` if it uses them.
+- `test/check_default.sh`: fails if the default build holds a command
+  that `src/se050_unverified.h` declares or `docs/status.md` has as
+  unverified; with `--unverified`, if a build with `SE050_UNVERIFIED`
+  lacks one that the header declares.
 - **Unverified**: policies, the rules for an object's use, and
   `se050_p256_generate_with_policy`, which has the chip generate an EC
   key pair on NIST P-256 with a policy set (`src/se050_unverified.h`,
@@ -28,17 +47,17 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ### Changed
 
-- The commands that joined unverified in 0.4.0 are **verified** on an
-  SE050E2 (applet 7.2.0, OM-SE050ARD-E board): `se050_read_object`,
-  `se050_read_unique_id`, `se050_read_type`, `se050_read_size`,
-  `se050_get_timestamp`, `se050_p256_generate`,
-  `se050_p256_public_key`, `se050_p256_sign`, `se050_p256_verify`,
-  `se050_p256_ecdh` and `se050_delete_object`
+- These eleven are **verified** on an SE050E2 (applet 7.2.0,
+  OM-SE050ARD-E board), as they were in 0.4.0
   ([#23](https://github.com/hlan-net/pico-se050/issues/23)).
-  `docs/se050.md`, "More reads, and the P-256 key commands", has what
-  the chip answered and what is still open. Their code is unchanged: they are
-  still declared in `src/se050_unverified.h` and built only with
-  `SE050_UNVERIFIED`.
+  `docs/se050.md`, "More reads, and the P-256 key commands", has what the
+  chip answered and what is still open. The move changed no logic.
+- `src/se050_unverified.h` no longer declares them, and includes the two
+  headers above, so code written for 0.4.0 with `SE050_UNVERIFIED` still
+  builds. What it declares now is the policies, above.
+- `examples/pico_verify` is built from the default library, without
+  `PICO_SE050_UNVERIFIED`, unless `-DVERIFY_POLICY=ON` asks for the
+  unverified command.
 
 ## [0.4.0] - 2026-12-27
 

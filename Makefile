@@ -6,8 +6,8 @@ CFLAGS  ?= -O2 -g
 CFLAGS  += -std=c11 -Wall -Wextra -Werror -Isrc -Itest
 SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 
-LIB_SRC  = src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c
-# The unverified commands (se050_unverified.h) are tested against the
+LIB_SRC  = src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c src/se050_p256.c
+# Unverified commands (se050_unverified.h) are tested against the
 # model like the rest; an application gets them only by asking.
 UNV_SRC  = src/se050_unverified.c
 TEST_SRC = test/test_se050.c test/fake_se050.c
@@ -35,7 +35,7 @@ $(BUILD)/test_se050_san: $(LIB_SRC) $(UNV_SRC) $(TEST_SRC) src/*.h test/*.h | $(
 # The commands without Platform SCP03 (SE050_NO_SCP03): they must build and
 # link with neither se050_scp03.c nor se050_aes.c.
 test-no-scp03: | $(BUILD)
-	$(CC) $(CFLAGS) -DSE050_NO_SCP03 -o $(BUILD)/no_scp03 test/no_scp03.c src/se050_t1.c src/se050_apdu.c
+	$(CC) $(CFLAGS) -DSE050_NO_SCP03 -o $(BUILD)/no_scp03 test/no_scp03.c src/se050_t1.c src/se050_apdu.c src/se050_p256.c
 	$(BUILD)/no_scp03
 
 # Linux only, and not part of "make test", which needs nothing but a C11
@@ -77,15 +77,29 @@ $(BUILD)/se050_info_model: examples/linux_info/main.c $(LINUX_FAKE) $(LINUX_SRC)
 
 # The default build holds no unverified command: se050_unverified.c
 # compiles to nothing without SE050_UNVERIFIED, and defines no se050_
-# symbol; and the header refuses to be included.
+# symbol; the header refuses to be included; and none of the library's
+# other files defines a command that the header declares or that
+# docs/status.md has as unverified (test/check_default.sh). With
+# SE050_UNVERIFIED, all that the header declares is there.
 test-default: | $(BUILD)
+	@mkdir -p $(BUILD)/default
+	@for f in $(LIB_SRC); do $(CC) $(CFLAGS) -c -o $(BUILD)/default/$$(basename $$f .c).o $$f || exit 1; done
+	sh test/check_default.sh $(BUILD)/default/*.o
 	$(CC) $(CFLAGS) -c -o $(BUILD)/unverified_off.o src/se050_unverified.c
 	@if nm $(BUILD)/unverified_off.o | grep -q se050_; then echo "se050_unverified.c defines symbols without SE050_UNVERIFIED"; exit 1; fi
 	@if echo '#include "se050_unverified.h"' | $(CC) $(CFLAGS) -fsyntax-only -x c - 2>/dev/null; then echo "se050_unverified.h compiles without SE050_UNVERIFIED"; exit 1; fi
 	@echo "default build: no unverified command"
+	$(CC) $(CFLAGS) -DSE050_UNVERIFIED -c -o $(BUILD)/unverified_on.o src/se050_unverified.c
+	sh test/check_default.sh --unverified $(BUILD)/default/*.o $(BUILD)/unverified_on.o
 
-# The run of examples/pico_verify, against the model, with sanitizers.
+# The run of examples/pico_verify, against the model, with sanitizers: as
+# built from the default library, and with the unverified commands, which
+# VERIFY_POLICY needs.
 test-verify: | $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) -Iexamples/pico_verify -o $(BUILD)/test_verify_default test/test_verify.c \
+	  examples/pico_verify/verify_run.c test/fake_se050.c $(LIB_SRC)
+	$(BUILD)/test_verify_default > $(BUILD)/test_verify_default.log || { cat $(BUILD)/test_verify_default.log; exit 1; }
+	@tail -n 1 $(BUILD)/test_verify_default.log
 	$(CC) $(CFLAGS) $(SAN) -DSE050_UNVERIFIED -Iexamples/pico_verify -o $(BUILD)/test_verify test/test_verify.c \
 	  examples/pico_verify/verify_run.c test/fake_se050.c $(LIB_SRC) $(UNV_SRC)
 	$(BUILD)/test_verify > $(BUILD)/test_verify.log || { cat $(BUILD)/test_verify.log; exit 1; }

@@ -64,11 +64,17 @@ jobs:
       - run: cmake -S . -B build-cmake-unverified -DPICO_SE050_UNVERIFIED=ON && cmake --build build-cmake-unverified
       - name: The default library holds no unverified command
         run: |
-          if nm build-cmake/libpico_se050.a | grep -E 'se050_(read_object|read_type|read_size|get_timestamp|read_unique_id)'; then
-            echo "::error::the default build contains an unverified command"
+          # Fails if either library defines a function that
+          # src/se050_unverified.h declares or docs/status.md has as an
+          # unverified command, or lacks the verified ones.
+          sh test/check_default.sh build-cmake/libpico_se050.a
+          sh test/check_default.sh build-cmake-no-scp03/libpico_se050.a
+          # The file for unverified commands is in only when asked for.
+          if ar t build-cmake/libpico_se050.a | grep unverified; then
+            echo "::error::the default build contains se050_unverified.c"
             exit 1
           fi
-          nm build-cmake-unverified/libpico_se050.a | grep -q ' T se050_read_object$'
+          ar t build-cmake-unverified/libpico_se050.a | grep -q '^se050_unverified'
   fuzz:
     runs-on: ubuntu-latest
     steps:
@@ -79,7 +85,7 @@ jobs:
           # leaves the input, where UBSan alone would print and go on.
           clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc -DSE050_UNVERIFIED \
             -o build/fuzz_chip fuzz/fuzz_chip.c src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c \
-            src/se050_unverified.c
+            src/se050_p256.c src/se050_unverified.c
           build/fuzz_chip -max_total_time=60 -artifact_prefix=build/fuzz/
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,9 +1,10 @@
 # pico-se050
 
 A small C driver for the NXP EdgeLock SE050 secure element: the T=1 over
-I2C transport (UM11225) and the read-only commands of the IoT applet
-7.2. No heap, no vendor SDK, no RTOS: the application hands it an
-I2C bus as four function pointers, and it runs on any microcontroller.
+I2C transport (UM11225), the reading commands of the IoT applet 7.2, and
+an EC key pair on NIST P-256. No heap, no vendor SDK, no RTOS: the
+application hands it an I2C bus as four function pointers, and it runs on
+any microcontroller.
 For the Raspberry Pi RP2040 and RP2350 that bus comes ready-made
 (`port/pico`), for the Pico SDK, and for Linux over `/dev/i2c-N`
 (`port/linux`), for a Raspberry Pi or any other board Linux runs on.
@@ -27,21 +28,22 @@ seen on a part and what has not.
 | `src/i2c_bus.h` | The bus the driver talks through. You implement it. |
 | `src/se050_t1.h`, `.c` | T=1 over I2C: framing, CRC, sequence numbers, chained answers, R-blocks, RESYNCH, GET ATR, soft reset, waiting time extensions, a bounded deadline per call, and telling a failure that leaves a command's fate unknown from one that does not. |
 | `src/se050_version.h` | The version of the library, as macros. |
-| `src/se050_apdu.h`, `.c` | SELECT of the IoT applet, GetVersion, GetRandom, ReadECCurveList, GetFreeMemory, ReadIDList, CheckObjectExists, ReadAttributes. **All of them only read.** |
-| `src/se050_unverified.h`, `.c` | Built only on request: ReadObject (and the chip's unique identifier), ReadType, ReadSize, GetTimestamp; and for an EC key pair on NIST P-256: generate, public key, sign, verify, ECDH, and delete. Run on an SE050E2, but still in the header for unverified commands, and left out of the build unless `SE050_UNVERIFIED` is defined (CMake `PICO_SE050_UNVERIFIED=ON`). The key commands change the chip. |
+| `src/se050_apdu.h`, `.c` | SELECT of the IoT applet, GetVersion, GetRandom, ReadECCurveList, GetFreeMemory, ReadIDList, CheckObjectExists, ReadAttributes, ReadObject (and the chip's unique identifier), ReadType, ReadSize, GetTimestamp. **All of them only read.** |
+| `src/se050_p256.h`, `.c` | An EC key pair on NIST P-256: generate, public key, sign, verify, ECDH, and delete an object. **These change the chip or use a key on it.** |
+| `src/se050_unverified.h`, `.c` | The place for **unverified** commands, tested against the model only and not run on a part. Left out of the build unless `SE050_UNVERIFIED` is defined (CMake `PICO_SE050_UNVERIFIED=ON`). There is none now. |
 | `src/se050_scp03.h`, `.c` | Platform SCP03: a channel to the chip that is encrypted and authenticated both ways, which the commands above then go through. Run once on an SE050E2. Optional: `PICO_SE050_SCP03=OFF` (CMake) or `SE050_NO_SCP03` leaves it out. |
 | `src/se050_aes.h`, `.c` | AES-128 and AES-CMAC for SCP03, without a lookup that depends on a secret. |
 | `port/pico/i2c_bus_pico.h`, `.c` | The bus on an RP2040 or RP2350 with the Pico SDK: either controller, any pins, every transfer with a timeout. |
 | `port/linux/i2c_bus_linux.h`, `.c` | The bus on Linux, over the kernel's i2c-dev (`/dev/i2c-N`). Tested against the model; **not run on a part yet**. |
-| `examples/linux_info` | `se050_info`, a command-line program that runs the eight read-only commands once on a Linux I2C bus and prints the answers. |
-| `examples/pico_verify` | Runs the commands of `src/se050_unverified.h` on a part and prints a report for the "Ran on a part" issue form. Reads only by default; with `-DVERIFY_KEYS=ON` it generates, uses and deletes a key pair, which changes the chip. |
+| `examples/linux_info` | `se050_info`, a command-line program that runs eight read-only commands once on a Linux I2C bus and prints the answers. |
+| `examples/pico_verify` | Runs ReadObject, ReadType, ReadSize and GetTimestamp on a part and prints a report for the "Ran on a part" issue form. Reads only by default; with `-DVERIFY_KEYS=ON` it generates, uses and deletes a key pair, which changes the chip. |
 | `test/fake_se050.h`, `.c` | The model of the chip. It also checks every block written to it against the list of blocks that may reach a real part. |
 | `docs/se050.md` | The chip, the protocol and every command, with the source of each byte. |
 | `docs/status.md` | Every function that reaches the chip, and whether it is verified (run on a part) or unverified (the model only). |
 
-Not here (yet), outside `src/se050_unverified.h`: commands that create,
-use or delete keys, applet sessions, changing the SCP03 keys (PUT KEY), commands longer than one
-block (254 bytes). New commands join unverified, tested against the
+Not here (yet): keys other than EC P-256, policies, applet sessions,
+changing the SCP03 keys (PUT KEY), commands longer than one block (254
+bytes). New commands join unverified, tested against the
 model only and left out of the default build, until they have run on a
 part: see `docs/status.md` and `CONTRIBUTING.md`.
 
@@ -101,7 +103,7 @@ struct i2c_bus bus;
 if (i2c_bus_linux_open(&bus, &dev, "/dev/i2c-1") != I2C_BUS_OK) { /* errno says why */ }
 ```
 
-`make linux` builds `build/se050_info`, which reads from a part with the
+`make linux` builds `build/se050_info`, which reads from a part with
 eight commands, once, and changes nothing on it:
 
     build/se050_info                      # /dev/i2c-1, address 0x48
@@ -114,7 +116,7 @@ clear; see above for what that means.
 With another toolchain, link `pico_se050` alone and give it your own bus:
 
 (or compile the files `src/*.c` into your build with `src/` on the
-include path; `se050_unverified.c` compiles to nothing unless
+include path; `se050_unverified.c` adds nothing unless
 `SE050_UNVERIFIED` is defined):
 
 ```c

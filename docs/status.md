@@ -34,11 +34,12 @@ as welcome as a first one: use the "Ran on a part" issue form.
 
 ## More reads, and the P-256 key commands
 
-Verified, but still declared in `src/se050_unverified.h` and built only
-with `SE050_UNVERIFIED`: moving them to a header of their own, and so
-into the default build, is a change of its own. All were run in the
-clear, with `examples/pico_verify`
-([#23](https://github.com/hlan-net/pico-se050/issues/23)).
+The first five are in `src/se050_apdu.h`, the others in
+`src/se050_p256.h`. All were run in the clear, with
+`examples/pico_verify` of 0.4.0
+([#23](https://github.com/hlan-net/pico-se050/issues/23)); they were then
+built only with `SE050_UNVERIFIED`, and moved into the default build
+afterwards with no change of logic.
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
 |---|---|---|---|---|---|
@@ -88,9 +89,9 @@ leave them out.
 
 To verify a row: run it on your part and open a "Ran on a part" issue
 with the output. `examples/pico_verify` does that for the commands of
-`src/se050_unverified.h` on a Pico and prints the report to paste: the commands that
-only read by default, and the key commands when built with
-`-DVERIFY_KEYS=ON` (that image generates a key pair, uses it and deletes
+"More reads, and the P-256 key commands" on a Pico and prints the report
+to paste: the commands that only read by default, and the key commands
+when built with `-DVERIFY_KEYS=ON` (that image generates a key pair, uses it and deletes
 it again; read the top of its `main.c` first). The release's files
 include both images, `pico_se050_verify` and `pico_se050_verify_keys`. A pull request then
 records what the chip answered in `docs/se050.md`, changes the row here

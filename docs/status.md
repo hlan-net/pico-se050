@@ -38,17 +38,17 @@ look for on a part is in `docs/se050.md`, "Unverified commands".
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
 |---|---|---|---|---|---|
-| `se050_read_object` | no | unverified | | Unreleased | |
-| `se050_read_unique_id` | no | unverified | | Unreleased | |
-| `se050_read_type` | no | unverified | | Unreleased | |
-| `se050_read_size` | no | unverified | | Unreleased | the sources disagree on the answer's length |
-| `se050_get_timestamp` | no | unverified | | Unreleased | |
-| `se050_p256_generate` | **yes**: creates a key pair | unverified | | Unreleased | |
-| `se050_p256_public_key` | no | unverified | | Unreleased | |
-| `se050_p256_sign` | uses a key | unverified | | Unreleased | not checked off the chip either: the model does no curve arithmetic |
-| `se050_p256_verify` | uses a key | unverified | | Unreleased | |
-| `se050_p256_ecdh` | uses a key | unverified | | Unreleased | |
-| `se050_delete_object` | **yes**: deletes an object | unverified | | Unreleased | |
+| `se050_read_object` | no | unverified | | 0.4.0 | |
+| `se050_read_unique_id` | no | unverified | | 0.4.0 | |
+| `se050_read_type` | no | unverified | | 0.4.0 | |
+| `se050_read_size` | no | unverified | | 0.4.0 | the sources disagree on the answer's length |
+| `se050_get_timestamp` | no | unverified | | 0.4.0 | |
+| `se050_p256_generate` | **yes**: creates a key pair | unverified | | 0.4.0 | |
+| `se050_p256_public_key` | no | unverified | | 0.4.0 | |
+| `se050_p256_sign` | uses a key | unverified | | 0.4.0 | not checked off the chip either: the model does no curve arithmetic |
+| `se050_p256_verify` | uses a key | unverified | | 0.4.0 | |
+| `se050_p256_ecdh` | uses a key | unverified | | 0.4.0 | |
+| `se050_delete_object` | **yes**: deletes an object | unverified | | 0.4.0 | |
 | `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | unverified | | Unreleased | only sets that leave the pair deletable by anyone are sent; the policy's rules are from AN12413 for the SE050, not the SE050E |
 
 A sensible order on a part: the four that only read first; then

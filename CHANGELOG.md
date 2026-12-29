@@ -7,6 +7,8 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 The commands that joined unverified in 0.4.0 have run on a part and are
 in the default build, and with them a new one: generating a key pair with
 a policy set, which has run on a part with one set. **The default build
@@ -65,6 +67,38 @@ policies below. Nothing calls them unless the application does.
   builds. The switch stays for the next unverified command.
 - `examples/pico_verify` is built from the default library, without
   `PICO_SE050_UNVERIFIED`, in every variant.
+
+### Known limitations
+
+- Run on one part only: an SE050E2 (applet 7.2.0) on an OM-SE050ARD-E
+  board, with an RP2350 (Adafruit Feather RP2350), I2C at 100 kHz, in
+  the clear. The eleven commands of 0.4.0 ran there before and after they
+  moved into the default build
+  ([#23](https://github.com/hlan-net/pico-se050/issues/23),
+  [#27](https://github.com/hlan-net/pico-se050/issues/27) to
+  [#29](https://github.com/hlan-net/pico-se050/issues/29)).
+- `se050_p256_generate_with_policy` **has not run on a part from the
+  default build.** It ran once, with one policy set, when it was built
+  only with `SE050_UNVERIFIED`; the move changed no logic. Versions
+  before 1.0.0 may be released this way; the run is owed before 1.0.0
+  (`ROADMAP.md`).
+- Only that one policy set has run on a part. Another rule or set, more
+  of what a set does not allow, a policy for an identifier in use, a
+  rule for a named user, and the command through a Platform SCP03
+  channel are tested against the model only
+  ([#33](https://github.com/hlan-net/pico-se050/issues/33)). The model
+  is written from the same sources as the code, so a part may answer
+  differently.
+- A policy set must leave the object deletable by anyone, so anyone on
+  the bus can delete a key made with one. They cannot use or read it
+  beyond what its rules say. A rule for a named user has no use until
+  the library opens sessions (planned for 0.6.0).
+- None of the new commands has run through a Platform SCP03 channel on
+  a part, and `port/linux` has still not run on one.
+- The other limitations of 0.4.0 stand: published default keys, error
+  status words not authenticated in the channel, what is and is not
+  zeroed, `budget_ms`, and `se050_t1_transceive` sending whatever
+  command it is given in the clear.
 
 ## [0.4.0] - 2026-12-27
 
@@ -350,7 +384,8 @@ The first release.
 - Run on an SE050E2 (OM-SE050ARD-E) only. `docs/se050.md` lists what has
   been seen on a part and what has not.
 
-[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/hlan-net/pico-se050/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/hlan-net/pico-se050/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/hlan-net/pico-se050/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/hlan-net/pico-se050/compare/v0.1.0...v0.2.0

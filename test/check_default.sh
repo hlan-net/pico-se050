@@ -34,6 +34,7 @@ done
 
 # a header without its comments: every name before a "(" or a "["
 declares() {
+  header=$1
   awk '{
     line = $0; code = ""
     while (line != "") {
@@ -48,12 +49,13 @@ declares() {
       line = substr(line, i + 2)
     }
     print code
-  }' "$1" |
+  }' "$header" |
     grep -v '^ *#' | grep -oE 'se050_[a-z0-9_]+ *[[(]' | tr -d ' [(' || true
 }
 # the commands docs/status.md has at a level
 at_level() {
-  grep -E "\\| *$1 *\\|" "$root/docs/status.md" | grep -oE '^\| *`se050_[a-z0-9_]+`' | tr -d '|` ' |
+  level=$1
+  grep -E "\\| *$level *\\|" "$root/docs/status.md" | grep -oE '^\| *`se050_[a-z0-9_]+`' | tr -d '|` ' |
     grep -v '^se050_t1_' || true
 }
 

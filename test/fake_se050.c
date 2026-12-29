@@ -478,8 +478,7 @@ static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n,
   if (is_read_only(b, n) || is_object_read(b, n)) return true;
   kind = key_kind(b, n);
   if (kind == 6 ? f->unverified : kind != 0 && f->key_cmds) return true;
-  if (n >= 4 && b[0] == 0x80 && (b[1] == 0x41 || b[1] == 0x05 || (b[1] == 0x04 && b[3] == 0x1B)))
-    return session_allowed(f, b, n, false);
+  if (session_allowed(f, b, n, false)) return true;
   return f->ext_allowed && f->ext_allowed(f->ext_ctx, b, n);
 }
 
@@ -898,13 +897,12 @@ static size_t userid_write(struct fake_se050 *f, const uint8_t *c, uint16_t *sw)
 /* The place of the session with this identifier, or of a free one if sid
  * is NULL; FAKE_SE050_SESSIONS if there is none. */
 static unsigned session_place(const struct fake_se050 *f, const uint8_t *sid) {
-  unsigned k;
+  for (unsigned k = 0; k < FAKE_SE050_SESSIONS; k++) {
+    bool taken = f->sessions[k].state != 0;
 
-  for (k = 0; k < FAKE_SE050_SESSIONS; k++) {
-    if (!sid && !f->sessions[k].state) break;
-    if (sid && f->sessions[k].state && !memcmp(f->sessions[k].id, sid, 8)) break;
+    if (sid ? taken && !memcmp(f->sessions[k].id, sid, 8) : !taken) return k;
   }
-  return k;
+  return FAKE_SE050_SESSIONS;
 }
 
 static size_t session_create(struct fake_se050 *f, const uint8_t *c, uint8_t *p, uint16_t *sw) {

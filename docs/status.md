@@ -13,9 +13,8 @@ other.
   that the chip agrees. Unverified commands are declared in
   `src/se050_unverified.h` and are left out of the build unless
   `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`). No
-  command sent in the clear is unverified now; paths of the transport and
-  the channel are. One verified command is still in that header:
-  `se050_p256_generate_with_policy`.
+  command sent in the clear is unverified now, and that header declares
+  none; paths of the transport and the channel are unverified.
 
 A row is verified for the parts it names, not for every SE050. A report
 from another part, another applet version or another microcontroller is
@@ -62,12 +61,13 @@ the same part ([#27](https://github.com/hlan-net/pico-se050/issues/27),
 
 ## A key pair with a policy set
 
-Declared in `src/se050_unverified.h` and built only with
-`SE050_UNVERIFIED`. The command is verified, for one policy set: moving
-it to a header of the default build is a change of its own. It was run
-in the clear, with `examples/pico_verify` built with `-DVERIFY_POLICY=ON`
-([#29](https://github.com/hlan-net/pico-se050/issues/29)). What is still
-open is in `docs/se050.md`, "Policies".
+In `src/se050_p256.h` too. The command is verified, for one policy set.
+It was run in the clear, with `examples/pico_verify` built with
+`-DVERIFY_POLICY=ON`
+([#29](https://github.com/hlan-net/pico-se050/issues/29)). At that
+time it was built only with `SE050_UNVERIFIED`. It has since moved into
+the default build with no change of logic, and has not run on a part from
+there yet. What is still open is in `docs/se050.md`, "Policies".
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
 |---|---|---|---|---|---|
@@ -112,8 +112,7 @@ with the output. `examples/pico_verify` does that for the commands of
 Pico and prints the report to paste: the commands that only read by default, the key commands when
 built with `-DVERIFY_KEYS=ON` (that image generates a key pair, uses it
 and deletes it again; read the top of its `main.c` first), and a pair
-with a policy set when built with `-DVERIFY_POLICY=ON`, which also
-builds in the command of `src/se050_unverified.h`. The release's files include the three
+with a policy set when built with `-DVERIFY_POLICY=ON`. The release's files include the three
 images, `pico_se050_verify`, `pico_se050_verify_keys` and
 `pico_se050_verify_policy`. A pull request then
 records what the chip answered in `docs/se050.md`, changes the row here

@@ -36,18 +36,17 @@
  * content in the clear is one of the commands above other than SELECT. The key commands of se050_p256.h, which change the
  * chip or use a key on it, are on the list only while the test sets
  * `key_cmds`, so that a test of anything else fails if one is sent:
- * WriteECKey generating a P-256 pair and DeleteSecureObject, both only for
- * an identifier from 00000001h to 7BFFFFFFh, and ECDSASign, ECDSAVerify
- * and ECDH with the bytes of se050_p256.h. The list is written here again,
+ * WriteECKey generating a P-256 pair, with or without a policy set, and
+ * DeleteSecureObject, all only for an identifier from 00000001h to
+ * 7BFFFFFFh, and ECDSASign, ECDSAVerify and ECDH with the bytes of
+ * se050_p256.h. A policy set is on the list only if all other users
+ * (00000000h) may delete the object and no rule is REQUIRE_SM,
+ * REQUIRE_PCR_VALUE, FORBID_ALL or a bit without a name; the model keeps
+ * the set and answers 6986 to what it does not allow. The list is written here again,
  * byte by byte, not taken from se050_apdu.c or se050_p256.c. DeleteAll
- * (80 04 00 2A) is on no list. The command of
- * se050_unverified.h, WriteECKey generating a pair with a policy set, is on
- * the list only while the test sets `unverified`, as an application gets it
- * only by defining SE050_UNVERIFIED; and then only with a set in which all
- * other users (00000000h) may delete the object and no rule is REQUIRE_SM,
- * REQUIRE_PCR_VALUE or FORBID_ALL. The model keeps the set and answers 6986
- * to what it does not allow. A test that sends another command on purpose
- * sets any_apdu.
+ * (80 04 00 2A) is on no list. A test that sends another command on
+ * purpose sets any_apdu. An unverified command, when one joins, gets a
+ * switch of its own.
  */
 #ifndef FAKE_SE050_H
 #define FAKE_SE050_H
@@ -111,7 +110,6 @@ struct fake_se050 {
    * answers is written from the same sources as the code, and its choices
    * where they say nothing are marked in fake_se050.c. */
   bool key_cmds;             /* the test runs the key commands: they may be sent (see above) */
-  bool unverified;           /* the test runs the command of se050_unverified.h: it may be sent (see above) */
   uint32_t obj_id;           /* one object with contents, if obj_data is set: it must be among ids */
   const uint8_t *obj_data;   /* ... what ReadObject answers for it */
   size_t obj_len;            /* ... and its length, which ReadSize answers */

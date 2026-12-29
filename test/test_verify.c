@@ -69,14 +69,6 @@ static void start_keys(void) {
   fake.key_cmds = true;
 }
 
-#ifdef SE050_UNVERIFIED
-/* start_keys(), with the command of se050_unverified.h on that list too. */
-static void start_unverified(void) {
-  start_keys();
-  fake.unverified = true;
-}
-#endif
-
 static int has(const char *s) {
   return strstr(report, s) != NULL;
 }
@@ -91,7 +83,8 @@ int main(void) {
   check("reads: nothing outside the list of what may reach the chip, nothing unknown to the model",
         fake.forbidden == 0 && fake.unknown_apdus == 0);
   check("reads: no command that changes the chip was sent",
-        fake.gen_cmds == 0 && fake.delete_cmds == 0 && fake.sign_cmds == 0 && fake.ecdh_cmds == 0 && fake.nids == 4);
+        fake.gen_cmds == 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && fake.sign_cmds == 0 && fake.ecdh_cmds == 0 &&
+            fake.nids == 4);
   check("reads: every object listed was asked for its type, size and contents",
         fake.type_cmds == 4 && fake.size_cmds == 4 && fake.object_cmds == 5 && fake.time_cmds == 1);
   check("reads: the unique identifier and the contents are not in the report",
@@ -115,9 +108,8 @@ int main(void) {
   check("keys: the model's secret is not the public key's X, and the report says so", has("NOT the public key's X"));
   fputs(report, stdout);
 
-#ifdef SE050_UNVERIFIED
   /* with a policy set */
-  start_unverified();
+  start_keys();
   r = verify_run(&t, VERIFY_POLICY, collect);
   check("policy: the run goes to the end", r == 0 && has("ran to the end"));
   check("policy: one pair generated with a set, used and deleted",
@@ -132,24 +124,23 @@ int main(void) {
   check("policy: nothing outside the list of what may reach the chip", fake.forbidden == 0 && fake.unknown_apdus == 0);
   fputs(report, stdout);
 
-  start_unverified();
+  start_keys();
   r = verify_run(&t, VERIFY_READS | VERIFY_KEYS | VERIFY_POLICY, collect);
   check("keys and policy in one run: both pairs made and deleted, one after the other",
         r == 0 && fake.gen_cmds == 1 && fake.policy_cmds == 1 && fake.delete_cmds == 2 && fake.nkeys == 0 && fake.forbidden == 0);
 
-  start_unverified();
+  start_keys();
   fake.ids[fake.nids++] = VERIFY_KEY_ID;
   r = verify_run(&t, VERIFY_POLICY, collect);
   check("policy: an object under the identifier already: nothing generated, nothing deleted",
         r != 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && fake.nids == 5 && has("there already"));
 
-  start_unverified();
+  start_keys();
   fake.mute_before = 3; /* SELECT and CheckObjectExists go first: the third command is generate */
   r = verify_run(&t, VERIFY_POLICY, collect);
   check("policy: generate is lost on its way: the run stops, sent once, nothing else",
         r != 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && has("may or may not have run") && has("not sent again") &&
             fake.forbidden == 0);
-#endif
 
   /* the object is there already: nothing is touched */
   start_keys();

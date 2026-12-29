@@ -9,9 +9,6 @@
 
 #include "se050_apdu.h"
 #include "se050_p256.h"
-#ifdef SE050_UNVERIFIED
-#include "se050_unverified.h"
-#endif
 #include "se050_version.h"
 
 static verify_print out;
@@ -254,7 +251,6 @@ static int keys(struct se050_t1 *t) {
   return ret;
 }
 
-#ifdef SE050_UNVERIFIED
 /* What the report says about a shared secret with the base point. */
 static const char *secret_note(bool have_pub, const uint8_t *secret, const uint8_t *pub) {
   if (!have_pub) return "not compared";
@@ -396,7 +392,6 @@ static int policy(struct se050_t1 *t) {
   if (delete_pair(t, "DeleteSecureObject (the set allows it)")) return -1;
   return held ? 0 : -1;
 }
-#endif
 
 /* A run that stopped between generating and deleting left the pair on the
  * chip, and keys() will not touch an object that exists. This deletes
@@ -441,9 +436,7 @@ int verify_run(struct se050_t1 *t, unsigned steps, verify_print print) {
   if ((steps & VERIFY_READS) && reads(t, steps)) return -1;
   if ((steps & VERIFY_CLEANUP) && cleanup(t)) return -1;
   if ((steps & VERIFY_KEYS) && keys(t)) return -1;
-#ifdef SE050_UNVERIFIED
   if ((steps & VERIFY_POLICY) && policy(t)) return -1;
-#endif
   out("\nran to the end\n");
   return 0;
 }

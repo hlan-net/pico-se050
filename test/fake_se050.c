@@ -169,8 +169,8 @@ static bool user_range(const uint8_t *p) {
   return id >= 0x00000001 && id <= 0x7BFFFFFF;
 }
 
-/* The command of se050_unverified.h, written here again too:
- * WriteECKey generating a P-256 pair with a policy set: 80 01 61 00, Lc,
+/* The key command with a policy set (se050_p256.h), written here again too:
+ * WriteECKey generating a P-256 pair with one: 80 01 61 00, Lc,
  * 11 and the set, 41 04 and the identifier, 42 01 03. The set as this
  * library may send it to a real chip, written here again from AN12413
  * (tables 8 to 11) and the two implementations: one to four policies of
@@ -343,8 +343,6 @@ static bool scp_unwrap(const struct fake_se050 *f, const uint8_t *b, size_t n, u
 /* The commands that may reach the real chip, in the clear or (inner) in
  * the channel. */
 static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n, bool inner) {
-  int kind;
-
   if (!inner && n == 22)
     return b[0] == 0x00 && b[1] == 0xA4 && b[2] == 0x04 && b[3] == 0x00 && b[4] == 16 && !memcmp(b + 5, aid, 16) &&
            b[21] == 0x00;
@@ -364,8 +362,7 @@ static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n,
     return scp_unwrap(f, b, n, plain, &pn, mcv, counter) && apdu_allowed(f, plain, pn, true);
   }
   if (is_read_only(b, n) || is_object_read(b, n)) return true;
-  kind = key_kind(b, n);
-  if (kind == 6 ? f->unverified : kind != 0 && f->key_cmds) return true;
+  if (f->key_cmds && key_kind(b, n) != 0) return true;
   return f->ext_allowed && f->ext_allowed(f->ext_ctx, b, n);
 }
 

@@ -2464,7 +2464,7 @@ static void start_keys(void) {
   fake.key_cmds = true;
 }
 
-/* start_keys(), with the unverified command on that list too. */
+/* start_keys(), with the command of se050_unverified.h on that list too. */
 static void start_unverified(void) {
   start_keys();
   fake.unverified = true;

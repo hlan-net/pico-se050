@@ -1,15 +1,19 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * UNVERIFIED commands: written from the sources and tested against the
- * model (test/fake_se050.c) only, and not run on a part. The model is
- * written from the same sources as the code, so the tests show that the
- * code does what it intends, not that the chip agrees. CONTRIBUTING.md,
- * "Verified and unverified", has the rules, and docs/status.md a row for
- * each command.
+ * The header for UNVERIFIED commands: written from the sources and tested
+ * against the model (test/fake_se050.c) only. The model is written from the
+ * same sources as the code, so the tests show that the code does what it
+ * intends, not that the chip agrees. CONTRIBUTING.md, "Verified and
+ * unverified", has the rules, and docs/status.md a row for each command.
  *
- * There is one, and it CHANGES THE CHIP: it generates an EC key pair on
- * NIST P-256 WITH A POLICY, the rules for its use, which stay with it for
- * good (see "Policies" below):
+ * There is one command here. It has since run on one part, an SE050E2 with
+ * applet 7.2.0, WITH ONE POLICY SET (2026-12-29, docs/se050.md,
+ * "Policies"), and has not been moved out of this header yet. No other
+ * rule or set has run on a part.
+ *
+ * It CHANGES THE CHIP: it generates an EC key pair on NIST P-256 WITH A
+ * POLICY, the rules for its use, which stay with it for good (see
+ * "Policies" below):
  *
  *   WriteECKey with a policy set   80 01 61 00 <Lc> 11 <n> <policy set, n bytes> 41 04 <identifier> 42 01 03
  *
@@ -24,19 +28,19 @@
  * se050_apdu.h, the key commands and DeleteSecureObject in se050_p256.h.
  * Both are included below, so code written for 0.4.0 still builds.
  *
- * Unverified commands are out of the default build: this header refuses to
+ * What is declared here is out of the default build: this header refuses to
  * compile, and se050_unverified.c compiles to nothing, unless
  * SE050_UNVERIFIED is defined (CMake: PICO_SE050_UNVERIFIED=ON, which also
  * adds the file).
  *
- * If you run one on a part, please report what the chip answered, whether
+ * If you run it on a part, please report what the chip answered, whether
  * it worked or not: the "Ran on a part" issue form.
  */
 #ifndef SE050_UNVERIFIED_H
 #define SE050_UNVERIFIED_H
 
 #ifndef SE050_UNVERIFIED
-#error "se050_unverified.h: for commands that have not run on a part. Define SE050_UNVERIFIED (CMake: PICO_SE050_UNVERIFIED=ON) to build them; see docs/status.md."
+#error "se050_unverified.h: these commands are not in the default build. Define SE050_UNVERIFIED (CMake: PICO_SE050_UNVERIFIED=ON) to build them; see docs/status.md."
 #endif
 
 #include <stddef.h>
@@ -47,7 +51,9 @@
 
 /* ---- Policies: what may be done with an object, and by whom -------------
  *
- * UNVERIFIED: not run on a part.
+ * Run on one part with one set: SE050_ALLOW_KA, SE050_ALLOW_READ and
+ * SE050_ALLOW_DELETE for SE050_USER_ANY. The rest is from the sources and
+ * the model only.
  *
  * A policy set is given WHEN THE OBJECT IS CREATED and cannot be changed
  * afterwards (AN12413 3.7.1.1). It is a list of rules, each naming a user

@@ -19,7 +19,7 @@ option(VERIFY_CLEANUP "Delete the example's key pair if an earlier run left it: 
 option(VERIFY_SHOW_IDENTITY "Print the unique identifier and the contents of objects, which name the part" OFF)
 
 # The reads and the key commands are in the default library; a pair with a
-# policy set is an unverified command (se050_unverified.h).
+# policy set is made by the command of se050_unverified.h.
 if(VERIFY_POLICY)
   set(PICO_SE050_UNVERIFIED ON CACHE BOOL "" FORCE)
 else()

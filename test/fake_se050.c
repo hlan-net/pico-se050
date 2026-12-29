@@ -169,7 +169,7 @@ static bool user_range(const uint8_t *p) {
   return id >= 0x00000001 && id <= 0x7BFFFFFF;
 }
 
-/* The unverified command (se050_unverified.h), written here again too:
+/* The command of se050_unverified.h, written here again too:
  * WriteECKey generating a P-256 pair with a policy set: 80 01 61 00, Lc,
  * 11 and the set, 41 04 and the identifier, 42 01 03. The set as this
  * library may send it to a real chip, written here again from AN12413
@@ -494,9 +494,10 @@ static void key_signature(const struct fake_se050 *f, int k, const uint8_t diges
 /* The rule of the policy set that holds for a command outside a session:
  * the one for all other users. This model opens no session. With no
  * policy set the default applies, and everything is allowed. A command
- * the rule does not allow is answered 6986: this model's choice ([P&T]
- * names 6986 "command not allowed"; the sources do not say which status
- * word a policy's refusal is). */
+ * the rule does not allow is answered 6986 ([P&T] names it "command not
+ * allowed"; the sources do not say which status word a policy's refusal
+ * is). A part answered ECDSASign so (docs/se050.md, "Policies"); for the
+ * other commands it is this model's choice. */
 static bool key_may(const struct fake_se050 *f, int k, uint32_t bit) {
   if (f->key_policy_len[k] == 0) return true;
   for (size_t i = 0; i < f->key_policy_len[k]; i += 9)
@@ -771,8 +772,8 @@ static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_
       /* A key pair of this model: identifier, type 29h, not an
        * authentication object, 2 + 4 + 2 bytes of 0, the policy set it was
        * made with (none: no bytes, as the part's objects had none), origin
-       * internal, version 1. Where the stored policy sits and that it is
-       * stored as sent are [NK]'s layout and this model's guess. */
+       * internal, version 1. A part has the policy set in the same place and
+       * as sent, but version 0 (docs/se050.md, "Policies"). */
       int kk = key_index(f, id);
       size_t pl = f->key_policy_len[kk];
 

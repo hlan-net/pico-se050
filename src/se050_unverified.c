@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * See se050_unverified.h: commands left out of the default build, and not
- * run on a part. Here: policies, and the keys made with them.
+ * See se050_unverified.h: commands left out of the default build. Here:
+ * policies, and the keys made with them.
  *
  * Written for this project; no code was copied.
  *
  * Read on 2026-12-26, in the files se050_p256.c names, at the same commits
  * ([P&T] 7102413e, [NK] ac7bd0ec), and in NXP's
  * AN12413 (SE050 APDU Specification, Rev. 2.12, 24 March 2021; the SE050E
- * runs a later applet, so what follows is TO BE CHECKED on it):
+ * runs a later applet; an SE050E2 took one policy set on 2026-12-29, and
+ * what that run does not show is TO BE CHECKED: docs/se050.md, "Policies"):
  *
  *  - The policy set: tag 11h ([P&T] kSE05x_TAG_POLICY, se05x_enums.h line
  *    291; [NK] TAG_POLICY, se05x.rs line 790), written first in the

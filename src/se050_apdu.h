@@ -159,9 +159,9 @@ int se050_check_object_exists(struct se050_t1 *t, uint32_t id, uint8_t *result, 
 int se050_read_attributes(struct se050_t1 *t, uint32_t id, uint8_t *data, size_t cap, size_t *len, uint16_t *sw);
 
 /* The attributes: the first 14 bytes as [NK] ObjectAttributes reads them,
- * then the policy, then origin and version in the last five bytes. Only
- * attributes without policy bytes have been seen on the part (19 bytes):
- * keep the raw bytes alongside. */
+ * then the policy, then origin and version in the last five bytes. Seen on
+ * a part: 19 bytes without a policy, and 28 with a policy set of nine, as
+ * it was sent. Keep the raw bytes alongside. */
 struct se050_attributes {
   uint32_t id;
   uint8_t type;         /* object type (class); [NK] SecureObjectType */

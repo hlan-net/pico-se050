@@ -293,7 +293,8 @@ int se050_session_wrap(const struct se050_session *s, const uint8_t *cmd, size_t
                        size_t *out_len) {
   size_t inner; /* the command inside: its header, and Lc and data if it has data; no Le */
   bool ext = false;
-  size_t body, i = 0;
+  size_t body;
+  size_t i;
 
   *out_len = 0;
   if (!s || !cmd || cmd_len < 4 || cmd[0] != 0x80) return SE050_T1_ERR_ARG; /* not SELECT, in a session */
@@ -357,7 +358,9 @@ int se050_session_open(struct se050_t1 *t, struct se050_session *s, uint32_t use
                        uint16_t *sw) {
   uint8_t cmd[5 + 2 + SE050_USERID_MAX];
   const uint8_t *val;
-  size_t n, vlen, pos = 0;
+  size_t n;
+  size_t vlen;
+  size_t pos = 0;
   int r;
 
   *sw = 0;

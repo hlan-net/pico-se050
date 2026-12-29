@@ -427,7 +427,7 @@ int se050_select(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uin
 
   *len = 0;
   *sw = 0;
-  if (t && t->scp03) return SE050_T1_ERR_ARG; /* it would end the channel */
+  if (!t || t->scp03) return SE050_T1_ERR_ARG; /* no transport; or it would end the channel */
   r = exchange(t, se050_cmd_select, sizeof(se050_cmd_select), &n, sw);
   if (r != SE050_T1_OK) return done(t, r);
   if (n > cap) return done(t, SE050_T1_ERR_OVERFLOW);

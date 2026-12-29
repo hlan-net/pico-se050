@@ -3031,7 +3031,8 @@ static void start_sessions(void) {
 static void test_session_bytes(void) {
   static const struct se050_session s = {{0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7}, PIN_ID};
   uint8_t cmd[SE050_CMD_USERID_CREATE_MAX + 4];
-  uint8_t in[300], out[300];
+  uint8_t in[300];
+  uint8_t out[300];
   size_t n;
   int r;
 
@@ -3093,7 +3094,8 @@ static void test_session_refused(void) {
   size_t dl;
   uint16_t sw;
   unsigned writes;
-  int ok, r;
+  int ok;
+  int r;
 
   start_keys();
   r = se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
@@ -3152,17 +3154,19 @@ static void test_session_refused(void) {
   }
 }
 
-/* A UserID, a key only its session may use, and the session from open to close. */
-static void test_session_life(void) {
-  uint8_t digest[32], peer[65], sig[SE050_P256_SIGNATURE_MAX], secret[32], pub[65], attr[64], exists;
+/* A UserID and a key only its session may use; outside a session the key is refused. */
+static void session_life_objects(void) {
+  uint8_t peer[65];
+  uint8_t secret[32];
+  uint8_t pub[65];
+  uint8_t attr[64];
+  uint8_t scratch[SE050_P256_SIGNATURE_MAX];
   struct se050_attributes a;
-  struct se050_session second;
   size_t n;
   uint16_t sw;
-  unsigned writes;
   int r;
 
-  policy_inputs(digest, peer, sig);
+  policy_inputs(secret, peer, scratch);
   start_sessions();
   r = se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
   check("session: WriteUserID: the model holds the UserID, and the bytes on the bus were the ones above",
@@ -3186,6 +3190,16 @@ static void test_session_life(void) {
   check("session: outside a session, ECDH with that key is refused (6986)", r == SE050_ERR_SW && sw == 0x6986);
   r = se050_p256_public_key(&t, KEY_ID, pub, &sw);
   check("session: ... and so is reading its public key", r == SE050_ERR_SW && sw == 0x6986);
+}
+
+/* A wrong value, the right one, and what is refused while a session is attached. */
+static void session_life_open(void) {
+  uint8_t attr[64];
+  struct se050_session second;
+  size_t n;
+  uint16_t sw;
+  unsigned writes;
+  int r;
 
   /* a wrong value */
   r = se050_session_open(&t, &session, PIN_ID, (const uint8_t *) "123457", 6, &sw);
@@ -3208,7 +3222,21 @@ static void test_session_life(void) {
         se050_session_open(&t, &second, PIN_ID, pin, sizeof(pin), &sw) == SE050_T1_ERR_ARG &&
             se050_userid_create(&t, PIN_ID + 1, pin, sizeof(pin), &sw) == SE050_T1_ERR_ARG &&
             se050_select(&t, attr, sizeof(attr), &n, &sw) == SE050_T1_ERR_ARG && fake.writes == writes);
+}
 
+/* The key in the session, and closing. */
+static void session_life_use(void) {
+  uint8_t digest[32];
+  uint8_t peer[65];
+  uint8_t sig[SE050_P256_SIGNATURE_MAX];
+  uint8_t secret[32];
+  uint8_t pub[65];
+  uint8_t exists;
+  size_t n;
+  uint16_t sw;
+  int r;
+
+  policy_inputs(digest, peer, sig);
   /* in the session */
   r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
   check("session: in the session, ECDH works, and went as ProcessSessionCmd with an extended Lc",
@@ -3237,6 +3265,14 @@ static void test_session_life(void) {
             all_zero((const uint8_t *) &session, sizeof(session)) && sent_len == 21);
   r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
   check("session: after it, ECDH is refused again", r == SE050_ERR_SW && sw == 0x6986);
+}
+
+/* The chip's two places, selecting again, and taking everything away. */
+static void session_life_places(void) {
+  uint8_t attr[64];
+  size_t n;
+  uint16_t sw;
+  int r;
 
   /* the session created by the wrong value is still in the model: one more fits, a third does not */
   r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
@@ -3262,6 +3298,13 @@ static void test_session_life(void) {
   r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
   check("session: with the UserID gone, CreateSession is refused", r == SE050_ERR_SW && !t.session);
   check("session: nothing in all this was outside the list of what may reach the chip", fake.forbidden == 0 && fake.unknown_apdus == 0);
+}
+
+/* The UserID deleted in its own session. */
+static void session_life_own_delete(void) {
+  uint8_t exists;
+  uint16_t sw;
+  int r;
 
   /* the UserID deleted in its own session: the session ends */
   start_sessions();
@@ -3279,9 +3322,21 @@ static void test_session_life(void) {
                                                                         fake.forbidden == 0);
 }
 
+/* A UserID, a key only its session may use, and the session from open to close. */
+static void test_session_life(void) {
+  session_life_objects();
+  session_life_open();
+  session_life_use();
+  session_life_places();
+  session_life_own_delete();
+}
+
 /* At most once, answers of another form, and through Platform SCP03. */
 static void test_session_transport(void) {
-  uint8_t peer[65], digest[32], sig[SE050_P256_SIGNATURE_MAX], secret[32];
+  uint8_t peer[65];
+  uint8_t digest[32];
+  uint8_t sig[SE050_P256_SIGNATURE_MAX];
+  uint8_t secret[32];
   uint16_t sw;
   unsigned writes;
   int r;

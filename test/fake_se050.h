@@ -214,7 +214,9 @@ struct fake_se050 {
   unsigned gen_cmds, sign_cmds, verify_cmds, ecdh_cmds, delete_cmds;
   unsigned policy_cmds;            /* WriteECKey with a policy set taken */
   unsigned userid_cmds;            /* WriteUserID taken */
-  unsigned session_create_cmds, session_verify_cmds, session_close_cmds;
+  unsigned session_create_cmds;    /* CreateSession taken */
+  unsigned session_verify_cmds;    /* VerifySessionUserID taken */
+  unsigned session_close_cmds;     /* CloseSession taken */
   unsigned session_cmds;           /* ProcessSessionCmd taken, whatever it carried */
   unsigned session_run;            /* ... of them, commands run in an open session (not verify, not close) */
   unsigned sessions_made;          /* counts up: the next session identifier is made from it */

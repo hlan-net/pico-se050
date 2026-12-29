@@ -267,25 +267,49 @@ static bool is_verify_userid(const uint8_t *c, size_t n) {
   return n >= 11 && n <= 23 && !memcmp(c, session_verify_head, 4) && c[4] == n - 5 && c[5] == 0x41 && c[6] == n - 7;
 }
 
-/* ProcessSessionCmd: the session identifier, and the command inside as it
- * is sent outside a session (a 00 after a header with no data, but
- * CloseSession's; Le 00 00 after an extended Lc), to cmd. */
-static bool session_unwrap(const uint8_t *b, size_t n, const uint8_t **sid, uint8_t *cmd, size_t *cmd_len) {
-  size_t body, i, inner;
-  bool ext;
+/* The outside of ProcessSessionCmd: where its data begins (*at), and
+ * whether Lc is extended, with Le 00 00 at the end. */
+static bool session_outer(const uint8_t *b, size_t n, size_t *at, bool *ext) {
+  size_t body;
 
   if (n < 5 + 12 + 4 || memcmp(b, session_process_head, 4) != 0) return false;
-  ext = b[4] == 0x00;
-  if (ext) {
+  *ext = b[4] == 0x00;
+  if (*ext) {
     body = (size_t) b[5] << 8 | b[6];
-    if (n != 7 + body + 2 || b[n - 2] != 0x00 || b[n - 1] != 0x00) return false;
-    i = 7;
-  } else {
-    body = b[4];
-    if (body == 0xFF || n != 5 + body) return false;
-    i = 5;
+    *at = 7;
+    return body >= 12 + 4 && n == 7 + body + 2 && b[n - 2] == 0x00 && b[n - 1] == 0x00;
   }
-  if (body < 12 + 4 || b[i] != 0x10 || b[i + 1] != 0x08) return false;
+  body = b[4];
+  *at = 5;
+  return body >= 12 + 4 && body != 0xFF && n == 5 + body;
+}
+
+/* The command inside, of inner bytes in cmd, made what it is outside a
+ * session: a 00 after a header with no data, but CloseSession's; Le 00 00
+ * after an extended Lc. */
+static bool session_inner(uint8_t *cmd, size_t inner, bool ext, size_t *cmd_len) {
+  *cmd_len = inner;
+  if (ext) {
+    if (inner < 8 || cmd[4] != 0x00 || inner != 7 + ((size_t) cmd[5] << 8 | cmd[6])) return false;
+    cmd[(*cmd_len)++] = 0x00;
+    cmd[(*cmd_len)++] = 0x00;
+    return true;
+  }
+  if (inner == 4) {
+    if (memcmp(cmd, session_close, 4) != 0) cmd[(*cmd_len)++] = 0x00;
+    return true;
+  }
+  return cmd[4] != 0x00 && inner == 5u + cmd[4];
+}
+
+/* ProcessSessionCmd: the session identifier, and the command inside as it
+ * is sent outside a session, to cmd. */
+static bool session_unwrap(const uint8_t *b, size_t n, const uint8_t **sid, uint8_t *cmd, size_t *cmd_len) {
+  size_t i;
+  size_t inner;
+  bool ext;
+
+  if (!session_outer(b, n, &i, &ext) || b[i] != 0x10 || b[i + 1] != 0x08) return false;
   *sid = b + i + 2;
   i += 10;
   if (b[i++] != 0x41) return false;
@@ -298,17 +322,7 @@ static bool session_unwrap(const uint8_t *b, size_t n, const uint8_t **sid, uint
   }
   if (inner < 4 || i + inner + (ext ? 2 : 0) != n || inner > 290) return false;
   memcpy(cmd, b + i, inner);
-  *cmd_len = inner;
-  if (ext) {
-    if (inner < 8 || cmd[4] != 0x00 || inner != 7 + ((size_t) cmd[5] << 8 | cmd[6])) return false;
-    cmd[(*cmd_len)++] = 0x00;
-    cmd[(*cmd_len)++] = 0x00;
-  } else if (inner == 4) {
-    if (memcmp(cmd, session_close, 4) != 0) cmd[(*cmd_len)++] = 0x00;
-  } else if (cmd[4] == 0x00 || inner != 5u + cmd[4]) {
-    return false;
-  }
-  return true;
+  return session_inner(cmd, inner, ext, cmd_len);
 }
 
 /* ---- Platform SCP03, the chip's end ------------------------------------ */
@@ -611,45 +625,48 @@ static bool key_may(const struct fake_se050 *f, int k, uint32_t bit) {
 }
 
 static int userid_index(const struct fake_se050 *f, uint32_t id) {
-  unsigned i;
-
-  for (i = 0; i < f->nuserids; i++)
+  for (unsigned i = 0; i < f->nuserids; i++)
     if (f->userids[i] == id) return (int) i;
   return -1;
 }
 
-static void forget_id(struct fake_se050 *f, uint32_t id) {
-  unsigned i;
+/* A UserID is deleted. In its own session, that session closes (AN12413
+ * 3.6.4); from elsewhere, a session opened with it stays (3.6.5). */
+static void forget_userid(struct fake_se050 *f, uint32_t id) {
+  int k = userid_index(f, id);
+  unsigned u;
+
+  if (k < 0) return;
+  u = (unsigned) k;
+  memmove(f->userids + u, f->userids + u + 1, (f->nuserids - u - 1) * sizeof(f->userids[0]));
+  memmove(f->userid_value + u, f->userid_value + u + 1, (f->nuserids - u - 1) * sizeof(f->userid_value[0]));
+  memmove(f->userid_len + u, f->userid_len + u + 1, f->nuserids - u - 1);
+  f->nuserids--;
+  if (f->session_user != id) return;
+  for (unsigned i = 0; i < FAKE_SE050_SESSIONS; i++)
+    if (f->sessions[i].state == 2 && f->sessions[i].user == id) memset(&f->sessions[i], 0, sizeof(f->sessions[i]));
+}
+
+static void forget_key(struct fake_se050 *f, uint32_t id) {
   int k = key_index(f, id);
 
-  for (i = 0; i < f->nids; i++)
+  if (k < 0) return;
+  memmove(f->keys + k, f->keys + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->keys[0]));
+  memmove(f->key_gen + k, f->key_gen + k + 1, f->nkeys - (unsigned) k - 1);
+  memmove(f->key_policy + k, f->key_policy + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->key_policy[0]));
+  memmove(f->key_policy_len + k, f->key_policy_len + k + 1, f->nkeys - (unsigned) k - 1);
+  f->nkeys--;
+}
+
+static void forget_id(struct fake_se050 *f, uint32_t id) {
+  for (unsigned i = 0; i < f->nids; i++)
     if (f->ids[i] == id) {
       memmove(f->ids + i, f->ids + i + 1, (f->nids - i - 1) * sizeof(f->ids[0]));
       f->nids--;
       break;
     }
-  k = userid_index(f, id);
-  if (k >= 0) {
-    unsigned u = (unsigned) k;
-
-    memmove(f->userids + u, f->userids + u + 1, (f->nuserids - u - 1) * sizeof(f->userids[0]));
-    memmove(f->userid_value + u, f->userid_value + u + 1, (f->nuserids - u - 1) * sizeof(f->userid_value[0]));
-    memmove(f->userid_len + u, f->userid_len + u + 1, f->nuserids - u - 1);
-    f->nuserids--;
-    /* deleted in its own session: that session closes (AN12413 3.6.4);
-     * from elsewhere, a session opened with it stays (3.6.5) */
-    if (f->session_user == id)
-      for (i = 0; i < FAKE_SE050_SESSIONS; i++)
-        if (f->sessions[i].state == 2 && f->sessions[i].user == id) memset(&f->sessions[i], 0, sizeof(f->sessions[i]));
-  }
-  k = key_index(f, id);
-  if (k >= 0) {
-    memmove(f->keys + k, f->keys + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->keys[0]));
-    memmove(f->key_gen + k, f->key_gen + k + 1, f->nkeys - (unsigned) k - 1);
-    memmove(f->key_policy + k, f->key_policy + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->key_policy[0]));
-    memmove(f->key_policy_len + k, f->key_policy_len + k + 1, f->nkeys - (unsigned) k - 1);
-    f->nkeys--;
-  }
+  forget_userid(f, id);
+  forget_key(f, id);
 }
 
 /* The answers to the key commands. This model's choices, where
@@ -859,81 +876,107 @@ static size_t session_extra(const struct fake_se050 *f, uint8_t *p) {
  * is not open ("only fully set-up sessions can be closed", AN12413 3.6.5),
  * 6985. A wrong value is 6985 by AN12413 table 71, and leaves the session
  * created. */
+static size_t userid_write(struct fake_se050 *f, const uint8_t *c, uint16_t *sw) {
+  uint32_t id = id_at(c + 18);
+
+  f->userid_cmds++;
+  if (f->sw_id_sw && id == f->sw_id) {
+    *sw = f->sw_id_sw;
+  } else if (holds(f, id)) {
+    *sw = 0x6985;
+  } else if (f->nuserids == FAKE_SE050_USERIDS || f->nids == FAKE_SE050_OBJECTS) {
+    *sw = 0x6A84;
+  } else {
+    f->userids[f->nuserids] = id;
+    f->userid_len[f->nuserids] = c[23];
+    memcpy(f->userid_value[f->nuserids++], c + 24, c[23]);
+    f->ids[f->nids++] = id;
+  }
+  return 0;
+}
+
+/* The place of the session with this identifier, or of a free one if sid
+ * is NULL; FAKE_SE050_SESSIONS if there is none. */
+static unsigned session_place(const struct fake_se050 *f, const uint8_t *sid) {
+  unsigned k;
+
+  for (k = 0; k < FAKE_SE050_SESSIONS; k++) {
+    if (!sid && !f->sessions[k].state) break;
+    if (sid && f->sessions[k].state && !memcmp(f->sessions[k].id, sid, 8)) break;
+  }
+  return k;
+}
+
+static size_t session_create(struct fake_se050 *f, const uint8_t *c, uint8_t *p, uint16_t *sw) {
+  uint32_t id = id_at(c + 7);
+  size_t n = f->session_id_len ? f->session_id_len : 8;
+  unsigned k = session_place(f, NULL);
+  size_t i;
+
+  f->session_create_cmds++;
+  if (f->sw_id_sw && id == f->sw_id) {
+    *sw = f->sw_id_sw;
+    return 0;
+  }
+  if (userid_index(f, id) < 0 || k == FAKE_SE050_SESSIONS) {
+    *sw = 0x6985;
+    return 0;
+  }
+  f->sessions_made++;
+  for (i = 0; i < 8; i++) f->sessions[k].id[i] = (uint8_t) (0xD0 + 7 * i + 0x11 * f->sessions_made); /* made up */
+  f->sessions[k].user = id;
+  f->sessions[k].state = 1;
+  i = put_tlv41(f, p, n);
+  memset(p + i, 0xEE, n);
+  memcpy(p + i, f->sessions[k].id, n < 8 ? n : 8);
+  return i + n;
+}
+
+/* VerifySessionUserID in session k. */
+static size_t session_verify(struct fake_se050 *f, unsigned k, const uint8_t *cmd, uint8_t *p, uint16_t *sw) {
+  int u = userid_index(f, f->sessions[k].user);
+
+  f->session_verify_cmds++;
+  if (f->sessions[k].state != 1 || u < 0 || f->userid_len[u] != cmd[6] || memcmp(f->userid_value[u], cmd + 7, cmd[6]) != 0) {
+    *sw = 0x6985;
+    return 0;
+  }
+  f->sessions[k].state = 2;
+  return session_extra(f, p);
+}
+
+/* CloseSession in session k. */
+static size_t session_end(struct fake_se050 *f, unsigned k, uint8_t *p, uint16_t *sw) {
+  f->session_close_cmds++;
+  if (f->sessions[k].state != 2) {
+    *sw = 0x6985;
+    return 0;
+  }
+  memset(&f->sessions[k], 0, sizeof(f->sessions[k]));
+  return session_extra(f, p);
+}
+
 static size_t session_command(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
   uint8_t cmd[300];
   const uint8_t *sid;
-  size_t cn, i = 0;
+  size_t cn;
+  size_t i;
   unsigned k;
 
-  if (is_write_userid(c, len)) {
-    uint32_t id = id_at(c + 18);
-
-    f->userid_cmds++;
-    if (f->sw_id_sw && id == f->sw_id) {
-      *sw = f->sw_id_sw;
-    } else if (holds(f, id)) {
-      *sw = 0x6985;
-    } else if (f->nuserids == FAKE_SE050_USERIDS || f->nids == FAKE_SE050_OBJECTS) {
-      *sw = 0x6A84;
-    } else {
-      f->userids[f->nuserids] = id;
-      f->userid_len[f->nuserids] = c[23];
-      memcpy(f->userid_value[f->nuserids++], c + 24, c[23]);
-      f->ids[f->nids++] = id;
-    }
-    return 0;
-  }
-  if (is_create_session(c, len)) {
-    uint32_t id = id_at(c + 7);
-    size_t n = f->session_id_len ? f->session_id_len : 8;
-
-    f->session_create_cmds++;
-    for (k = 0; k < FAKE_SE050_SESSIONS && f->sessions[k].state; k++) {
-    }
-    if ((f->sw_id_sw && id == f->sw_id) || userid_index(f, id) < 0 || k == FAKE_SE050_SESSIONS) {
-      *sw = f->sw_id_sw && id == f->sw_id ? f->sw_id_sw : 0x6985;
-      return 0;
-    }
-    f->sessions_made++;
-    for (i = 0; i < 8; i++) f->sessions[k].id[i] = (uint8_t) (0xD0 + 7 * i + 0x11 * f->sessions_made); /* made up */
-    f->sessions[k].user = id;
-    f->sessions[k].state = 1;
-    i = put_tlv41(f, p, n);
-    memset(p + i, 0xEE, n);
-    memcpy(p + i, f->sessions[k].id, n < 8 ? n : 8);
-    return i + n;
-  }
+  if (is_write_userid(c, len)) return userid_write(f, c, sw);
+  if (is_create_session(c, len)) return session_create(f, c, p, sw);
   f->session_cmds++;
   if (!session_unwrap(c, len, &sid, cmd, &cn)) {
     *sw = 0x6A80; /* this model's choice */
     return 0;
   }
-  for (k = 0; k < FAKE_SE050_SESSIONS; k++)
-    if (f->sessions[k].state && !memcmp(f->sessions[k].id, sid, 8)) break;
+  k = session_place(f, sid);
   if (k == FAKE_SE050_SESSIONS) {
     *sw = 0x6985;
     return 0;
   }
-  if (is_verify_userid(cmd, cn)) {
-    int u = userid_index(f, f->sessions[k].user);
-
-    f->session_verify_cmds++;
-    if (f->sessions[k].state != 1 || u < 0 || f->userid_len[u] != cmd[6] || memcmp(f->userid_value[u], cmd + 7, cmd[6])) {
-      *sw = 0x6985;
-      return 0;
-    }
-    f->sessions[k].state = 2;
-    return session_extra(f, p);
-  }
-  if (cn == 4 && !memcmp(cmd, session_close, 4)) {
-    f->session_close_cmds++;
-    if (f->sessions[k].state != 2) {
-      *sw = 0x6985;
-      return 0;
-    }
-    memset(&f->sessions[k], 0, sizeof(f->sessions[k]));
-    return session_extra(f, p);
-  }
+  if (is_verify_userid(cmd, cn)) return session_verify(f, k, cmd, p, sw);
+  if (cn == 4 && !memcmp(cmd, session_close, 4)) return session_end(f, k, p, sw);
   if (f->sessions[k].state != 2 || cmd[0] != 0x80 || cmd[1] == 0x41 || cmd[1] == 0x05 || is_create_session(cmd, cn)) {
     *sw = 0x6985;
     return 0;

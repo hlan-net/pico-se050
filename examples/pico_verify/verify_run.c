@@ -509,29 +509,20 @@ static int session_use(struct se050_t1 *t, bool *held) {
   return fatal(t, r) ? -1 : 0;
 }
 
-/* A UserID, a key pair that only its session may use, and the session.
- * What the run shows: that the chip takes a UserID with the policy "all
- * other users may delete", what its attributes are, that the pair is
- * refused outside the session and works in it, that the session closes,
- * and that both objects can be deleted again from outside a session.
- * Every step after the UserID is written ends by deleting what was made,
- * unless the transport fails. */
-static int session(struct se050_t1 *t) {
-  static const struct se050_policy_rule rules[] = {{SE050_USER_ANY, SE050_ALLOW_DELETE},
-                                                   {VERIFY_PIN_ID, SE050_ALLOW_KA | SE050_ALLOW_READ}};
-  static struct se050_session s;
-  uint8_t set[SE050_POLICY_MAX];
-  uint8_t cmd[SE050_CMD_P256_GENERATE_POLICY_MAX > SE050_CMD_USERID_CREATE_MAX ? SE050_CMD_P256_GENERATE_POLICY_MAX
-                                                                                  : SE050_CMD_USERID_CREATE_MAX];
+static const char session_left[] =
+    "the chip may hold a session; it ends with the power. Run with -DVERIFY_CLEANUP=ON after a power cycle\n";
+static const char once_only[] =
+    "not sent again. Run once more after a power cycle: the first lines then say whether the objects exist\n";
+
+/* Neither object is there: write the UserID. 1 if it now exists, 0 if
+ * the chip refused it and holds nothing, -1 if the run must end. */
+static int session_userid(struct se050_t1 *t) {
+  uint8_t cmd[SE050_CMD_USERID_CREATE_MAX];
   uint8_t exists;
-  bool held = true, opened = false;
   size_t len;
   uint16_t sw;
-  int r, ret = 0;
+  int r;
 
-  out("\n[session] a UserID as object %08lx and a key pair as object %08lx that only its session may use: "
-      "THIS CHANGES THE CHIP\n",
-      (unsigned long) VERIFY_PIN_ID, (unsigned long) VERIFY_KEY_ID);
   if (!absent_before(t)) return -1;
   if (state_of(t, VERIFY_PIN_ID, "CheckObjectExists of the UserID before", &exists)) return -1;
   if (exists != SE050_RESULT_FAILURE) {
@@ -549,16 +540,25 @@ static int session(struct se050_t1 *t) {
   line(t, "WriteUserID", r, sw);
   out("\n");
   if (fatal(t, r)) {
-    out("not sent again. Run once more after a power cycle: the first lines then say whether the object exists\n");
+    out(once_only);
     return -1;
   }
-  if (r != SE050_T1_OK) {
-    if (state_of(t, VERIFY_PIN_ID, "CheckObjectExists after the refusal", &exists)) return -1;
-    return exists == SE050_RESULT_FAILURE ? 0 : -1;
-  }
+  if (r == SE050_T1_OK) return 1;
+  if (state_of(t, VERIFY_PIN_ID, "CheckObjectExists after the refusal", &exists)) return -1;
+  return exists == SE050_RESULT_FAILURE ? 0 : -1;
+}
 
-  /* From here the UserID exists. */
-  if (attributes_of(t, VERIFY_PIN_ID, "ReadAttributes of the UserID")) return -1;
+/* The UserID is there: generate the pair whose set names it. 1 if the
+ * pair now exists, 0 if the chip refused it, -1 if the run must end. */
+static int session_pair(struct se050_t1 *t) {
+  static const struct se050_policy_rule rules[] = {{SE050_USER_ANY, SE050_ALLOW_DELETE},
+                                                   {VERIFY_PIN_ID, SE050_ALLOW_KA | SE050_ALLOW_READ}};
+  uint8_t set[SE050_POLICY_MAX];
+  uint8_t cmd[SE050_CMD_P256_GENERATE_POLICY_MAX];
+  size_t len;
+  uint16_t sw;
+  int r;
+
   if (se050_policy_encode(rules, 2, SE050_RULES_P256, set, &len) != SE050_T1_OK) return -1;
   out("policy set of the pair (all other users: delete; the UserID: key agreement, read):");
   hex(set, len);
@@ -570,52 +570,82 @@ static int session(struct se050_t1 *t) {
   line(t, "WriteECKey (generate) with the policy set", r, sw);
   out("\n");
   if (fatal(t, r)) {
-    out("not sent again. Run once more after a power cycle: the first lines then say whether the objects exist\n");
+    out(once_only);
     return -1;
   }
-  if (r == SE050_T1_OK) {
-    /* From here the pair exists too. */
-    if (attributes_of(t, VERIFY_KEY_ID, "ReadAttributes of the pair")) return -1;
-    if (ecdh_refused(t, "outside a session: ECDH (only the UserID's rule allows it)", &held)) return -1;
+  return r == SE050_T1_OK ? 1 : 0;
+}
 
-    r = se050_session_open(t, &s, VERIFY_PIN_ID, pin, sizeof(pin), &sw);
-    if (line(t, "CreateSession and VerifySessionUserID", r, sw)) {
-      opened = true;
-      out(": open, session identifier");
-      hex(s.id, sizeof(s.id));
-    }
-    out("\n");
-    if (fatal(t, r)) {
-      out("the chip may hold a session; it ends with the power. Run with -DVERIFY_CLEANUP=ON after a power cycle\n");
-      return -1;
-    }
-    if (opened) {
-      if (session_use(t, &held)) {
-        se050_session_forget(t);
-        out("the chip may hold a session; it ends with the power. Run with -DVERIFY_CLEANUP=ON after a power cycle\n");
-        return -1;
-      }
-      r = se050_session_close(t, &sw);
-      line(t, "CloseSession", r, sw);
-      out("\n");
-      if (fatal(t, r)) {
-        out("the chip may hold a session; it ends with the power. Run with -DVERIFY_CLEANUP=ON after a power cycle\n");
-        return -1;
-      }
-      if (ecdh_refused(t, "after the session: ECDH", &held)) return -1;
-    } else {
-      held = false;
-      out("no session: the pair was not tried in one\n");
-    }
-  } else {
-    ret = -1;
+/* Both objects are there: the pair outside a session, in one, and after
+ * it. -1 if the run must end; *held false if anything was not as the
+ * rules say. */
+static int session_try(struct se050_t1 *t, bool *held) {
+  static struct se050_session s;
+  uint16_t sw;
+  int r;
+
+  if (attributes_of(t, VERIFY_KEY_ID, "ReadAttributes of the pair")) return -1;
+  if (ecdh_refused(t, "outside a session: ECDH (only the UserID's rule allows it)", held)) return -1;
+
+  r = se050_session_open(t, &s, VERIFY_PIN_ID, pin, sizeof(pin), &sw);
+  if (line(t, "CreateSession and VerifySessionUserID", r, sw)) {
+    out(": open, session identifier");
+    hex(s.id, sizeof(s.id));
   }
+  out("\n");
+  if (fatal(t, r)) {
+    out(session_left);
+    return -1;
+  }
+  if (r != SE050_T1_OK) {
+    *held = false;
+    out("no session: the pair was not tried in one\n");
+    return 0;
+  }
+  if (session_use(t, held)) {
+    se050_session_forget(t);
+    out(session_left);
+    return -1;
+  }
+  r = se050_session_close(t, &sw);
+  line(t, "CloseSession", r, sw);
+  out("\n");
+  if (fatal(t, r)) {
+    out(session_left);
+    return -1;
+  }
+  return ecdh_refused(t, "after the session: ECDH", held);
+}
+
+/* A UserID, a key pair that only its session may use, and the session.
+ * What the run shows: that the chip takes a UserID with the policy "all
+ * other users may delete", what its attributes are, that the pair is
+ * refused outside the session and works in it, that the session closes,
+ * and that both objects can be deleted again from outside a session.
+ * Every step after the UserID is written ends by deleting what was made,
+ * unless the transport fails. */
+static int session(struct se050_t1 *t) {
+  bool held = true;
+  int made;
+
+  out("\n[session] a UserID as object %08lx and a key pair as object %08lx that only its session may use: "
+      "THIS CHANGES THE CHIP\n",
+      (unsigned long) VERIFY_PIN_ID, (unsigned long) VERIFY_KEY_ID);
+  made = session_userid(t);
+  if (made <= 0) return made;
+
+  /* From here the UserID exists. */
+  if (attributes_of(t, VERIFY_PIN_ID, "ReadAttributes of the UserID")) return -1;
+  made = session_pair(t);
+  if (made < 0) return -1;
+  if (made == 0) held = false; /* the run did not go as meant */
+  if (made == 1 && session_try(t, &held)) return -1;
 
   /* Both objects are deleted from outside a session, by the rule for all other users. */
   if (remove_object(t, VERIFY_KEY_ID, "DeleteSecureObject of the pair (outside a session)")) return -1;
   if (remove_object(t, VERIFY_PIN_ID, "DeleteSecureObject of the UserID (outside a session)")) return -1;
   memory(t, "GetFreeMemory after");
-  return held ? ret : -1;
+  return held ? 0 : -1;
 }
 #endif
 

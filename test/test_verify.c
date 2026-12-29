@@ -81,41 +81,11 @@ static int has(const char *s) {
   return strstr(report, s) != NULL;
 }
 
-int main(void) {
+#ifdef SE050_UNVERIFIED
+/* The run with a policy set. */
+static void policy_runs(void) {
   int r;
 
-  /* reads only: the default image */
-  start();
-  r = verify_run(&t, VERIFY_READS, collect);
-  check("reads: the run goes to the end", r == 0 && has("ran to the end"));
-  check("reads: nothing outside the list of what may reach the chip, nothing unknown to the model",
-        fake.forbidden == 0 && fake.unknown_apdus == 0);
-  check("reads: no command that changes the chip was sent",
-        fake.gen_cmds == 0 && fake.delete_cmds == 0 && fake.sign_cmds == 0 && fake.ecdh_cmds == 0 && fake.nids == 4);
-  check("reads: every object listed was asked for its type, size and contents",
-        fake.type_cmds == 4 && fake.size_cmds == 4 && fake.object_cmds == 5 && fake.time_cmds == 1);
-  check("reads: the unique identifier and the contents are not in the report",
-        has("18 bytes, not shown") && !has("c0 c1 c2 c3") && !has("ab ab ab"));
-  fputs(report, stdout);
-
-  start();
-  r = verify_run(&t, VERIFY_READS | VERIFY_SHOW_IDENTITY, collect);
-  check("reads, with the identity: they are in the report", r == 0 && has("c0 c1 c2 c3") && has("ab ab ab"));
-
-  /* with the keys */
-  start_keys();
-  r = verify_run(&t, VERIFY_READS | VERIFY_KEYS, collect);
-  check("keys: the run goes to the end", r == 0 && has("ran to the end"));
-  check("keys: one pair generated, used and deleted", fake.gen_cmds == 1 && fake.sign_cmds == 1 && fake.verify_cmds == 2 &&
-                                                       fake.ecdh_cmds == 1 && fake.delete_cmds == 1);
-  check("keys: the chip holds what it held before", fake.nids == 4 && fake.nkeys == 0);
-  check("keys: nothing outside the list of what may reach the chip", fake.forbidden == 0 && fake.unknown_apdus == 0);
-  check("keys: the report has the verify results as the model gave them",
-        has("result 01 (expected 01, good)") && has("result 02 (expected 02, not good)"));
-  check("keys: the model's secret is not the public key's X, and the report says so", has("NOT the public key's X"));
-  fputs(report, stdout);
-
-#ifdef SE050_UNVERIFIED
   /* with a policy set */
   start_unverified();
   r = verify_run(&t, VERIFY_POLICY, collect);
@@ -149,6 +119,11 @@ int main(void) {
   check("policy: generate is lost on its way: the run stops, sent once, nothing else",
         r != 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && has("may or may not have run") && has("not sent again") &&
             fake.forbidden == 0);
+}
+
+/* The run with a session. */
+static void session_runs(void) {
+  int r;
 
   /* with a session */
   start_unverified();
@@ -206,6 +181,46 @@ int main(void) {
   r = verify_run(&t, VERIFY_CLEANUP, collect);
   check("cleanup: after a power cycle the pair and the UserID left behind are deleted, and nothing else",
         r == 0 && fake.nuserids == 0 && fake.nkeys == 0 && fake.nids == 4 && fake.forbidden == 0);
+}
+#endif
+
+int main(void) {
+  int r;
+
+  /* reads only: the default image */
+  start();
+  r = verify_run(&t, VERIFY_READS, collect);
+  check("reads: the run goes to the end", r == 0 && has("ran to the end"));
+  check("reads: nothing outside the list of what may reach the chip, nothing unknown to the model",
+        fake.forbidden == 0 && fake.unknown_apdus == 0);
+  check("reads: no command that changes the chip was sent",
+        fake.gen_cmds == 0 && fake.delete_cmds == 0 && fake.sign_cmds == 0 && fake.ecdh_cmds == 0 && fake.nids == 4);
+  check("reads: every object listed was asked for its type, size and contents",
+        fake.type_cmds == 4 && fake.size_cmds == 4 && fake.object_cmds == 5 && fake.time_cmds == 1);
+  check("reads: the unique identifier and the contents are not in the report",
+        has("18 bytes, not shown") && !has("c0 c1 c2 c3") && !has("ab ab ab"));
+  fputs(report, stdout);
+
+  start();
+  r = verify_run(&t, VERIFY_READS | VERIFY_SHOW_IDENTITY, collect);
+  check("reads, with the identity: they are in the report", r == 0 && has("c0 c1 c2 c3") && has("ab ab ab"));
+
+  /* with the keys */
+  start_keys();
+  r = verify_run(&t, VERIFY_READS | VERIFY_KEYS, collect);
+  check("keys: the run goes to the end", r == 0 && has("ran to the end"));
+  check("keys: one pair generated, used and deleted", fake.gen_cmds == 1 && fake.sign_cmds == 1 && fake.verify_cmds == 2 &&
+                                                       fake.ecdh_cmds == 1 && fake.delete_cmds == 1);
+  check("keys: the chip holds what it held before", fake.nids == 4 && fake.nkeys == 0);
+  check("keys: nothing outside the list of what may reach the chip", fake.forbidden == 0 && fake.unknown_apdus == 0);
+  check("keys: the report has the verify results as the model gave them",
+        has("result 01 (expected 01, good)") && has("result 02 (expected 02, not good)"));
+  check("keys: the model's secret is not the public key's X, and the report says so", has("NOT the public key's X"));
+  fputs(report, stdout);
+
+#ifdef SE050_UNVERIFIED
+  policy_runs();
+  session_runs();
 #endif
 
   /* the object is there already: nothing is touched */

@@ -125,7 +125,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     static const uint8_t pin[6] = {'1', '2', '3', '4', '5', '6'};
     static const struct se050_policy_rule rules[] = {{SE050_USER_ANY, SE050_ALLOW_DELETE}, {0x00C0FFE0, SE050_ALLOW_KA}};
     struct se050_session s;
-    uint8_t pub[SE050_P256_PUBLIC_LEN] = {0x04, 9, 9}, secret[SE050_P256_SECRET_LEN];
+    uint8_t pub[SE050_P256_PUBLIC_LEN] = {0x04, 9, 9};
+    uint8_t secret[SE050_P256_SECRET_LEN];
 
     se050_userid_create(&t, 0x00C0FFE0, pin, sizeof(pin), &sw);
     se050_p256_generate_with_policy(&t, 0x00C0FFEE, rules, 2, &sw);

@@ -32,7 +32,7 @@ as welcome as a first one: use the "Ran on a part" issue form.
 | `se050_get_free_memory` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
 | `se050_read_id_list` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same; MoreIndicator 02 (more follows) not seen |
 | `se050_check_object_exists` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same |
-| `se050_read_attributes` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same; only attributes without policy bytes seen |
+| `se050_read_attributes` | no | verified | SE050E2, 7.2.0 | 0.1.0 | 2026-12-13, same, attributes without policy bytes; with a policy set on 2026-12-29, #29: the set is given back as it was sent |
 
 ## More reads, and the P-256 key commands
 

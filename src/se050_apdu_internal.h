@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Not for applications: the path that commands which change the chip take
- * (CONTRIBUTING.md, "Commands that change the chip"), and what
- * se050_p256.c and se050_unverified.c share with se050_apdu.c.
+ * (CONTRIBUTING.md, "Commands that change the chip"), and what the
+ * library's other files (se050_p256.c, and se050_unverified.c when it has
+ * a command) share with se050_apdu.c.
  * Declared here, apart from se050_apdu.h, so that the tests can reach it
  * and the public header keeps only commands that read.
  *

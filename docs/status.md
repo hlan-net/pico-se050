@@ -13,9 +13,9 @@ other.
   that the chip agrees. Unverified commands are declared in
   `src/se050_unverified.h` and are left out of the build unless
   `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`). No
-  sessions opened with a UserID are unverified, and so are paths of the
-  transport and the channel. One verified command is still in that
-  header: `se050_p256_generate_with_policy`.
+  command sent in the clear and outside a session is unverified now;
+  sessions opened with a UserID are, and that header declares them; and
+  so are paths of the transport and the channel.
 
 A row is verified for the parts it names, not for every SE050. A report
 from another part, another applet version or another microcontroller is
@@ -62,16 +62,17 @@ the same part ([#27](https://github.com/hlan-net/pico-se050/issues/27),
 
 ## A key pair with a policy set
 
-Declared in `src/se050_unverified.h` and built only with
-`SE050_UNVERIFIED`. The command is verified, for one policy set: moving
-it to a header of the default build is a change of its own. It was run
-in the clear, with `examples/pico_verify` built with `-DVERIFY_POLICY=ON`
-([#29](https://github.com/hlan-net/pico-se050/issues/29)). What is still
-open is in `docs/se050.md`, "Policies".
+In `src/se050_p256.h` too. The command is verified, for one policy set.
+It was run in the clear, with `examples/pico_verify` built with
+`-DVERIFY_POLICY=ON`
+([#29](https://github.com/hlan-net/pico-se050/issues/29)). At that
+time it was built only with `SE050_UNVERIFIED`. It has since moved into
+the default build with no change of logic, and has not run on a part from
+there yet. What is still open is in `docs/se050.md`, "Policies".
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
 |---|---|---|---|---|---|
-| `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | verified | SE050E2, 7.2.0 | Unreleased | 2026-12-29, #29, `docs/se050.md`, "Policies"; one set only: all other users may agree on a key, read and delete. ReadAttributes gave the set back, and signing was refused. Any other rule or set, a named user and an identifier in use not tried |
+| `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | verified | SE050E2, 7.2.0 | 0.5.0 | 2026-12-29, #29, `docs/se050.md`, "Policies"; one set only: all other users may agree on a key, read and delete. ReadAttributes gave the set back, and signing was refused. Any other rule or set, a named user and an identifier in use not tried |
 
 ## Sessions opened with a UserID
 
@@ -130,8 +131,8 @@ built with `-DVERIFY_KEYS=ON` (that image generates a key pair, uses it
 and deletes it again; read the top of its `main.c` first), a pair
 with a policy set when built with `-DVERIFY_POLICY=ON`, and a UserID, a
 session and a pair only the session may use when built with
-`-DVERIFY_SESSION=ON`; the last two also
-build in the commands of `src/se050_unverified.h`. The release's files include the
+`-DVERIFY_SESSION=ON`; the last alone
+builds in the commands of `src/se050_unverified.h`. The release's files include the
 images `pico_se050_verify`, `pico_se050_verify_keys`,
 `pico_se050_verify_policy` and `pico_se050_verify_session`, and
 `pico_se050_verify_cleanup`, which deletes what a run that stopped

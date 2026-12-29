@@ -7,48 +7,7 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
-The commands that joined unverified in 0.4.0 have run on a part and are
-in the default build. **The default build now holds commands that change
-the chip** (`src/se050_p256.h`), and the public interface is larger by
-the eleven functions below. Nothing calls them unless the application
-does. One new command joins out of the default build: generating a key
-pair with a policy set, which has run on a part with one set.
-
 ### Added
-
-- To `src/se050_apdu.h`, which still only reads: `se050_read_object`,
-  `se050_read_unique_id`, `se050_read_type`, `se050_read_size` and
-  `se050_get_timestamp`.
-- `src/se050_p256.h`, an EC key pair on NIST P-256:
-  `se050_p256_generate`, `se050_p256_public_key`, `se050_p256_sign`,
-  `se050_p256_verify`, `se050_p256_ecdh` and `se050_delete_object`.
-  **Generate and delete change the chip.** An application that compiles
-  the library's files itself adds `src/se050_p256.c` if it uses them.
-- `test/check_default.sh`: fails if the default build holds a command
-  that `src/se050_unverified.h` declares or `docs/status.md` has as
-  unverified; with `--unverified`, if a build with `SE050_UNVERIFIED`
-  lacks one that the header declares.
-- Policies, the rules for an object's use, and
-  `se050_p256_generate_with_policy`, which has the chip generate an EC
-  key pair on NIST P-256 with a policy set (`src/se050_unverified.h`,
-  `SE050_ALLOW_*`, `se050_policy_encode`). A policy set is given when
-  the object is created and stays with it for good. It is written from
-  NXP's AN12413 for the SE050, not the SE050E. The command is
-  **verified** on an SE050E2 (applet 7.2.0, OM-SE050ARD-E board) with one
-  set, key agreement, read and delete for all other users
-  ([#29](https://github.com/hlan-net/pico-se050/issues/29)); no other
-  rule or set has run on a part. It is still declared in
-  `src/se050_unverified.h` and built only with `SE050_UNVERIFIED`.
-  The library sends only a set that leaves the object deletable by
-  anyone, and never `REQUIRE_SM`, `REQUIRE_PCR_VALUE` or `FORBID_ALL`:
-  what could not be undone on the part waits for a run on one.
-  `examples/pico_verify` built with `-DVERIFY_POLICY=ON` generates such
-  a pair, tries what the set allows and what it does not, and deletes
-  it; the image is `pico_se050_verify_policy`. `docs/se050.md`,
-  "Policies", has the bytes, what the chip answered and what is still
-  open, and "A key that guards other keys" how a pair made in the chip
-  keeps secrets stored outside it. The chip does not generate AES keys,
-  so there is no command for them.
 
 - **Unverified, not run on a part:** sessions opened with a UserID (a
   PIN), for keys whose policy names a user. `se050_userid_create`
@@ -80,17 +39,101 @@ pair with a policy set, which has run on a part with one set.
 - `struct se050_t1` has one more member, `session`, which the default
   build never sets. `se050_scp03_open` is refused while it is set: the
   channel is opened before a session.
+- `make test-verify` runs the example twice again: from the default
+  library, and with `SE050_UNVERIFIED` for the session run.
+
+## [0.5.0] - 2026-12-29
+
+The commands that joined unverified in 0.4.0 have run on a part and are
+in the default build, and with them a new one: generating a key pair with
+a policy set, which has run on a part with one set. **The default build
+now holds commands that change the chip** (`src/se050_p256.h`):
+generating a key pair, with or without a policy set, and deleting an
+object. The public interface is larger by the eleven functions and the
+policies below. Nothing calls them unless the application does.
+
+### Added
+
+- To `src/se050_apdu.h`, which still only reads: `se050_read_object`,
+  `se050_read_unique_id`, `se050_read_type`, `se050_read_size` and
+  `se050_get_timestamp`.
+- `src/se050_p256.h`, an EC key pair on NIST P-256:
+  `se050_p256_generate`, `se050_p256_public_key`, `se050_p256_sign`,
+  `se050_p256_verify`, `se050_p256_ecdh` and `se050_delete_object`.
+  **Generate and delete change the chip.** An application that compiles
+  the library's files itself adds `src/se050_p256.c` if it uses them.
+- `test/check_default.sh`: fails if the default build holds a command
+  that `src/se050_unverified.h` declares or `docs/status.md` has as
+  unverified; with `--unverified`, if a build with `SE050_UNVERIFIED`
+  lacks one that the header declares.
+- Policies, the rules for an object's use, and
+  `se050_p256_generate_with_policy`, which has the chip generate an EC
+  key pair on NIST P-256 with a policy set (`src/se050_p256.h`,
+  `SE050_ALLOW_*`, `se050_policy_encode`,
+  `se050_cmd_p256_generate_policy`). **It changes the chip**, and is in
+  the default build. A policy set is given when the object is created
+  and stays with it for good. It is written from NXP's AN12413 for the
+  SE050, not the SE050E. The command is **verified** on an SE050E2 (applet 7.2.0, OM-SE050ARD-E board) with one
+  set, key agreement, read and delete for all other users
+  ([#29](https://github.com/hlan-net/pico-se050/issues/29)); no other
+  rule or set has run on a part. It ran when it was still built only with
+  `SE050_UNVERIFIED`; it then moved into the default build with no change
+  of logic, and has not run on a part from there yet.
+  The library sends only a set that leaves the object deletable by
+  anyone, and never `REQUIRE_SM`, `REQUIRE_PCR_VALUE` or `FORBID_ALL`:
+  what could not be undone on the part waits for a run on one.
+  `examples/pico_verify` built with `-DVERIFY_POLICY=ON` generates such
+  a pair, tries what the set allows and what it does not, and deletes
+  it; the image is `pico_se050_verify_policy`. `docs/se050.md`,
+  "Policies", has the bytes, what the chip answered and what is still
+  open, and "A key that guards other keys" how a pair made in the chip
+  keeps secrets stored outside it. The chip does not generate AES keys,
+  so there is no command for them.
+
+### Changed
+
 - These eleven are **verified** on an SE050E2 (applet 7.2.0,
   OM-SE050ARD-E board), as they were in 0.4.0
   ([#23](https://github.com/hlan-net/pico-se050/issues/23)).
   `docs/se050.md`, "More reads, and the P-256 key commands", has what the
   chip answered and what is still open. The move changed no logic.
-- `src/se050_unverified.h` no longer declares them, and includes the two
+- `src/se050_unverified.h` declares no command now and includes the two
   headers above, so code written for 0.4.0 with `SE050_UNVERIFIED` still
-  builds. What it declares now is the policies, above.
+  builds. The switch stays for the next unverified command.
 - `examples/pico_verify` is built from the default library, without
-  `PICO_SE050_UNVERIFIED`, unless `-DVERIFY_POLICY=ON` asks for the
-  command of `src/se050_unverified.h`.
+  `PICO_SE050_UNVERIFIED`, in every variant.
+
+### Known limitations
+
+- Run on one part only: an SE050E2 (applet 7.2.0) on an OM-SE050ARD-E
+  board, with an RP2350 (Adafruit Feather RP2350), I2C at 100 kHz, in
+  the clear. The eleven commands of 0.4.0 ran there before and after they
+  moved into the default build
+  ([#23](https://github.com/hlan-net/pico-se050/issues/23),
+  [#27](https://github.com/hlan-net/pico-se050/issues/27) to
+  [#29](https://github.com/hlan-net/pico-se050/issues/29)).
+- `se050_p256_generate_with_policy` **has not run on a part from the
+  default build.** It ran once, with one policy set, when it was built
+  only with `SE050_UNVERIFIED`; the move changed no logic. Versions
+  before 1.0.0 may be released this way; the run is owed before 1.0.0
+  (`ROADMAP.md`).
+- Only that one policy set has run on a part. Another rule or set, more
+  of what a set does not allow, a policy for an identifier in use, a
+  rule for a named user, and the command through a Platform SCP03
+  channel are tested against the model only
+  ([#33](https://github.com/hlan-net/pico-se050/issues/33)). The model
+  is written from the same sources as the code, so a part may answer
+  differently.
+- A policy set must leave the object deletable by anyone, so anyone on
+  the bus can delete a key made with one. They cannot use or read it
+  beyond what its rules say. A rule for a named user has no use until
+  the library opens sessions (planned for 0.6.0).
+- None of the new commands has run through a Platform SCP03 channel on
+  a part, and `port/linux` has still not run on one.
+- The other limitations of 0.4.0 stand: published default keys, error
+  status words not authenticated in the channel, what is and is not
+  zeroed, `budget_ms`, and `se050_t1_transceive` sending whatever
+  command it is given in the clear.
 
 ## [0.4.0] - 2026-12-27
 
@@ -376,7 +419,8 @@ The first release.
 - Run on an SE050E2 (OM-SE050ARD-E) only. `docs/se050.md` lists what has
   been seen on a part and what has not.
 
-[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/hlan-net/pico-se050/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/hlan-net/pico-se050/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/hlan-net/pico-se050/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/hlan-net/pico-se050/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/hlan-net/pico-se050/compare/v0.1.0...v0.2.0

@@ -2464,12 +2464,6 @@ static void start_keys(void) {
   fake.key_cmds = true;
 }
 
-/* start_keys(), with the command of se050_unverified.h on that list too. */
-static void start_unverified(void) {
-  start_keys();
-  fake.unverified = true;
-}
-
 static void test_p256(void) {
   static const uint8_t gen[14] = {0x80, 0x01, 0x61, 0x00, 0x09, 0x41, 0x04, 0x00, 0xC0, 0xFF, 0xEE, 0x42, 0x01, 0x03};
   static const uint8_t sign_head[16] = {0x80, 0x03, 0x0C, 0x09, 0x2B, 0x41, 0x04, 0x00,
@@ -2840,14 +2834,14 @@ static void test_policy_refused(void) {
   int r;
 
   /* the model lets a good set through only when the test says so */
-  start_keys();
+  start();
   r = se050_p256_generate_with_policy(&t, KEY_ID, policy_guard, 1, &sw);
-  check("policy: without the model's `unverified`, generating with a set counts as a command that may not reach the chip",
+  check("policy: without the model's `key_cmds`, generating with a set counts as a command that may not reach the chip",
         r == SE050_T1_OK && fake.forbidden == 1);
   fake.forbidden = 0; /* counted on purpose */
 
   /* nothing is sent for a refused set or identifier */
-  start_unverified();
+  start_keys();
   writes = fake.writes;
   rules[0] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_KA};
   r = se050_p256_generate_with_policy(&t, KEY_ID, rules, 1, &sw);
@@ -2901,7 +2895,7 @@ static void test_policy_life(void) {
 
   policy_inputs(digest, peer, sig);
   /* a key that guards: key agreement, its public key read, deleted; nothing else */
-  start_unverified();
+  start_keys();
   r = se050_p256_generate_with_policy(&t, KEY_ID, policy_guard, 1, &sw);
   check("policy: a pair is generated with the set", r == SE050_T1_OK && sw == 0x9000 && fake.policy_cmds == 1 && fake.nkeys == 1);
   check("... with the command's bytes on the bus", fake.last_apdu_len == 25 && !memcmp(fake.last_apdu, policy_guard_cmd, 25));
@@ -2929,7 +2923,7 @@ static void test_policy_life(void) {
   check("... nothing forbidden was sent", fake.forbidden == 0);
 
   /* without ALLOW_READ, and a rule for a user of a session that nobody opens */
-  start_unverified();
+  start_keys();
   rules[0] = (struct se050_policy_rule){0x7B000001, SE050_ALLOW_SIGN | SE050_ALLOW_READ};
   rules[1] = (struct se050_policy_rule){SE050_USER_ANY, SE050_ALLOW_DELETE};
   r = se050_p256_generate_with_policy(&t, KEY_ID, rules, 2, &sw);
@@ -2960,20 +2954,20 @@ static void test_policy_transport(void) {
 
   policy_inputs(digest, peer, sig);
   /* at most once */
-  start_unverified();
+  start_keys();
   fake.r_instead = 1;
   fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0));
   writes = fake.i_blocks_in;
   r = se050_p256_generate_with_policy(&t, KEY_ID, policy_guard, 1, &sw);
   check("policy: generate, and the chip asks again: sent once, SE050_T1_ERR_UNKNOWN",
         r == SE050_T1_ERR_UNKNOWN && fake.i_blocks_in == writes + 1 && fake.policy_cmds == 0);
-  start_unverified();
+  start_keys();
   fake.extra_data = true;
   r = se050_p256_generate_with_policy(&t, KEY_ID, policy_guard, 1, &sw);
   check("policy: generate answered with data before the status word is refused", r == SE050_ERR_FORMAT && sw == 0x9000);
 
   /* through a Platform SCP03 channel */
-  start_unverified();
+  start_keys();
   check("policy: a channel opens", scp_open() == SE050_T1_OK);
   r = se050_p256_generate_with_policy(&t, KEY_ID, policy_guard, 1, &sw);
   check("policy: generate through the channel", r == SE050_T1_OK && fake.policy_cmds == 1 && fake.scp_plain_len == 25 &&
@@ -3022,7 +3016,8 @@ static void keep_sent(void *ctx, bool to_chip, const uint8_t *frame, size_t len)
 }
 
 static void start_sessions(void) {
-  start_unverified();
+  start_keys();
+  fake.session_on = true;
   t.trace = keep_sent;
   sent_len = 0;
 }
@@ -3099,7 +3094,7 @@ static void test_session_refused(void) {
 
   start_keys();
   r = se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
-  check("session: without the model's `unverified`, WriteUserID counts as a command that may not reach the chip",
+  check("session: without the model's `sessions`, WriteUserID counts as a command that may not reach the chip",
         r == SE050_T1_OK && fake.forbidden == 1);
   fake.forbidden = 0; /* counted on purpose */
 

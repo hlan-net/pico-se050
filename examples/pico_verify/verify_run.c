@@ -259,7 +259,6 @@ static int keys(struct se050_t1 *t) {
   return ret;
 }
 
-#ifdef SE050_UNVERIFIED
 /* What the report says about a shared secret with the base point. */
 static const char *secret_note(bool have_pub, const uint8_t *secret, const uint8_t *pub) {
   if (!have_pub) return "not compared";
@@ -407,6 +406,7 @@ static int policy(struct se050_t1 *t) {
   return held ? 0 : -1;
 }
 
+#ifdef SE050_UNVERIFIED
 /* ---- a session opened with a UserID ------------------------------------ */
 
 /* The example's UserID value: "pico-pin". It is in this file and in the
@@ -699,8 +699,8 @@ int verify_run(struct se050_t1 *t, unsigned steps, verify_print print) {
   if ((steps & VERIFY_READS) && reads(t, steps)) return -1;
   if ((steps & VERIFY_CLEANUP) && cleanup(t)) return -1;
   if ((steps & VERIFY_KEYS) && keys(t)) return -1;
-#ifdef SE050_UNVERIFIED
   if ((steps & VERIFY_POLICY) && policy(t)) return -1;
+#ifdef SE050_UNVERIFIED
   if ((steps & VERIFY_SESSION) && session(t)) return -1;
 #endif
   out("\nran to the end\n");

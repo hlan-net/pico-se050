@@ -69,25 +69,16 @@ static void start_keys(void) {
   fake.key_cmds = true;
 }
 
-#ifdef SE050_UNVERIFIED
-/* start_keys(), with the command of se050_unverified.h on that list too. */
-static void start_unverified(void) {
-  start_keys();
-  fake.unverified = true;
-}
-#endif
-
 static int has(const char *s) {
   return strstr(report, s) != NULL;
 }
 
-#ifdef SE050_UNVERIFIED
 /* The run with a policy set. */
 static void policy_runs(void) {
   int r;
 
   /* with a policy set */
-  start_unverified();
+  start_keys();
   r = verify_run(&t, VERIFY_POLICY, collect);
   check("policy: the run goes to the end", r == 0 && has("ran to the end"));
   check("policy: one pair generated with a set, used and deleted",
@@ -102,18 +93,18 @@ static void policy_runs(void) {
   check("policy: nothing outside the list of what may reach the chip", fake.forbidden == 0 && fake.unknown_apdus == 0);
   fputs(report, stdout);
 
-  start_unverified();
+  start_keys();
   r = verify_run(&t, VERIFY_READS | VERIFY_KEYS | VERIFY_POLICY, collect);
   check("keys and policy in one run: both pairs made and deleted, one after the other",
         r == 0 && fake.gen_cmds == 1 && fake.policy_cmds == 1 && fake.delete_cmds == 2 && fake.nkeys == 0 && fake.forbidden == 0);
 
-  start_unverified();
+  start_keys();
   fake.ids[fake.nids++] = VERIFY_KEY_ID;
   r = verify_run(&t, VERIFY_POLICY, collect);
   check("policy: an object under the identifier already: nothing generated, nothing deleted",
         r != 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && fake.nids == 5 && has("there already"));
 
-  start_unverified();
+  start_keys();
   fake.mute_before = 3; /* SELECT and CheckObjectExists go first: the third command is generate */
   r = verify_run(&t, VERIFY_POLICY, collect);
   check("policy: generate is lost on its way: the run stops, sent once, nothing else",
@@ -121,12 +112,19 @@ static void policy_runs(void) {
             fake.forbidden == 0);
 }
 
+#ifdef SE050_UNVERIFIED
+/* start_keys(), with the sessions of se050_unverified.h on that list too. */
+static void start_sessions(void) {
+  start_keys();
+  fake.session_on = true;
+}
+
 /* The run with a session. */
 static void session_runs(void) {
   int r;
 
   /* with a session */
-  start_unverified();
+  start_sessions();
   r = verify_run(&t, VERIFY_SESSION, collect);
   check("session: the run goes to the end", r == 0 && has("ran to the end"));
   check("session: one UserID written, one pair generated with a set, one session opened and closed",
@@ -146,27 +144,27 @@ static void session_runs(void) {
   check("session: nothing outside the list of what may reach the chip", fake.forbidden == 0 && fake.unknown_apdus == 0);
   fputs(report, stdout);
 
-  start_unverified();
+  start_sessions();
   fake.ids[fake.nids++] = VERIFY_PIN_ID;
   r = verify_run(&t, VERIFY_SESSION, collect);
   check("session: an object under the UserID's identifier already: nothing written, nothing deleted",
         r != 0 && fake.userid_cmds == 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && fake.nids == 5 && has("there already"));
 
-  start_unverified();
+  start_sessions();
   fake.mute_before = 5; /* SELECT, two CheckObjectExists and GetFreeMemory go first: the fifth command is WriteUserID */
   r = verify_run(&t, VERIFY_SESSION, collect);
   check("session: WriteUserID is lost on its way: the run stops, sent once, nothing else",
         r != 0 && fake.userid_cmds == 0 && fake.policy_cmds == 0 && has("may or may not have run") && has("not sent again") &&
             fake.forbidden == 0);
 
-  start_unverified();
+  start_sessions();
   fake.nkeys = FAKE_SE050_KEYS; /* no room for the pair: the UserID is deleted again */
   r = verify_run(&t, VERIFY_SESSION, collect);
   check("session: the pair is refused: no session is opened, the UserID is deleted, the run says it did not go as meant",
         r != 0 && fake.userid_cmds == 1 && fake.session_create_cmds == 0 && fake.nuserids == 0 && fake.nids == 4 &&
             fake.forbidden == 0);
 
-  start_unverified();
+  start_sessions();
   fake.session_id_len = 7; /* CreateSession's answer has another form: the run stops, and cleanup takes both away */
   r = verify_run(&t, VERIFY_SESSION, collect);
   check("session: the session does not open and the run stops with both objects on the chip",
@@ -194,7 +192,8 @@ int main(void) {
   check("reads: nothing outside the list of what may reach the chip, nothing unknown to the model",
         fake.forbidden == 0 && fake.unknown_apdus == 0);
   check("reads: no command that changes the chip was sent",
-        fake.gen_cmds == 0 && fake.delete_cmds == 0 && fake.sign_cmds == 0 && fake.ecdh_cmds == 0 && fake.nids == 4);
+        fake.gen_cmds == 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && fake.sign_cmds == 0 && fake.ecdh_cmds == 0 &&
+            fake.nids == 4);
   check("reads: every object listed was asked for its type, size and contents",
         fake.type_cmds == 4 && fake.size_cmds == 4 && fake.object_cmds == 5 && fake.time_cmds == 1);
   check("reads: the unique identifier and the contents are not in the report",
@@ -218,8 +217,8 @@ int main(void) {
   check("keys: the model's secret is not the public key's X, and the report says so", has("NOT the public key's X"));
   fputs(report, stdout);
 
-#ifdef SE050_UNVERIFIED
   policy_runs();
+#ifdef SE050_UNVERIFIED
   session_runs();
 #endif
 

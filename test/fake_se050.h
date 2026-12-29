@@ -36,18 +36,19 @@
  * content in the clear is one of the commands above other than SELECT. The key commands of se050_p256.h, which change the
  * chip or use a key on it, are on the list only while the test sets
  * `key_cmds`, so that a test of anything else fails if one is sent:
- * WriteECKey generating a P-256 pair and DeleteSecureObject, both only for
- * an identifier from 00000001h to 7BFFFFFFh, and ECDSASign, ECDSAVerify
- * and ECDH with the bytes of se050_p256.h. The list is written here again,
+ * WriteECKey generating a P-256 pair, with or without a policy set, and
+ * DeleteSecureObject, all only for an identifier from 00000001h to
+ * 7BFFFFFFh, and ECDSASign, ECDSAVerify and ECDH with the bytes of
+ * se050_p256.h. A policy set is on the list only if all other users
+ * (00000000h) may delete the object and no rule is REQUIRE_SM,
+ * REQUIRE_PCR_VALUE, FORBID_ALL or a bit without a name; the model keeps
+ * the set and answers 6986 to what it does not allow. The list is written here again,
  * byte by byte, not taken from se050_apdu.c or se050_p256.c. DeleteAll
- * (80 04 00 2A) is on no list. The command of
- * se050_unverified.h, WriteECKey generating a pair with a policy set, is on
- * the list only while the test sets `unverified`, as an application gets it
- * only by defining SE050_UNVERIFIED; and then only with a set in which all
- * other users (00000000h) may delete the object and no rule is REQUIRE_SM,
- * REQUIRE_PCR_VALUE or FORBID_ALL. The model keeps the set and answers 6986
- * to what it does not allow. The sessions of se050_unverified.h are on the
- * list only while the test sets `unverified` too, written here again byte
+ * (80 04 00 2A) is on no list. A test that sends another command on
+ * purpose sets any_apdu. An unverified command gets a switch of its own:
+ * the sessions of se050_unverified.h are on the list only while the test
+ * sets `sessions`, as an application gets them only by defining
+ * SE050_UNVERIFIED, written here again byte
  * by byte: WriteUserID for an identifier from 00000001h to 7BFFFFFFh with
  * a value of 4 to 16 bytes, ONLY WITH THE POLICY "all other users may
  * delete" (11 09 08 00000000 00040000) and with no maximum of attempts;
@@ -56,8 +57,7 @@
  * that may be sent, other than SELECT, the commands of the channel,
  * WriteUserID, CreateSession and ProcessSessionCmd itself. The model keeps
  * UserIDs and up to two sessions, and in a session applies the rule a
- * policy set has for the session's UserID, if it has one. A test that
- * sends another command on purpose sets any_apdu.
+ * policy set has for the session's UserID, if it has one.
  */
 #ifndef FAKE_SE050_H
 #define FAKE_SE050_H
@@ -123,7 +123,6 @@ struct fake_se050 {
    * answers is written from the same sources as the code, and its choices
    * where they say nothing are marked in fake_se050.c. */
   bool key_cmds;             /* the test runs the key commands: they may be sent (see above) */
-  bool unverified;           /* the test runs the command of se050_unverified.h: it may be sent (see above) */
   uint32_t obj_id;           /* one object with contents, if obj_data is set: it must be among ids */
   const uint8_t *obj_data;   /* ... what ReadObject answers for it */
   size_t obj_len;            /* ... and its length, which ReadSize answers */
@@ -151,6 +150,7 @@ struct fake_se050 {
   bool extra_data;           /* WriteECKey and DeleteSecureObject answer with a TLV before the status word */
   /* Sessions opened with a UserID (se050_unverified.h). The model's
    * choices where the sources say nothing are marked in fake_se050.c. */
+  bool session_on;           /* the test runs the sessions: their commands may be sent (see above) */
   uint32_t userids[FAKE_SE050_USERIDS];          /* the UserIDs written, also among ids */
   uint8_t userid_value[FAKE_SE050_USERIDS][16];  /* ... their values */
   uint8_t userid_len[FAKE_SE050_USERIDS];

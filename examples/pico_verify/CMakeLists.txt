@@ -21,10 +21,11 @@ option(VERIFY_SESSION "Also write a UserID, open a session with it, try a key pa
 option(VERIFY_CLEANUP "Delete the example's key pair and UserID if an earlier run left them: CHANGES THE CHIP" OFF)
 option(VERIFY_SHOW_IDENTITY "Print the unique identifier and the contents of objects, which name the part" OFF)
 
-# The reads and the key commands are in the default library; a pair with a
-# policy set, and a session, are made by the commands of
-# se050_unverified.h.
-if(VERIFY_POLICY OR VERIFY_SESSION)
+# The reads, the key commands and a pair with a policy set are in the
+# default library; a session is made by the commands of
+# se050_unverified.h. FORCE: a build directory of an earlier version may
+# have it ON.
+if(VERIFY_SESSION)
   set(PICO_SE050_UNVERIFIED ON CACHE BOOL "" FORCE)
 else()
   set(PICO_SE050_UNVERIFIED OFF CACHE BOOL "" FORCE)

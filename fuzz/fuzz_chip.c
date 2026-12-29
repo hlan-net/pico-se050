@@ -110,8 +110,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     /* the key commands: whatever is on the bus here is the fuzzer, not a chip */
     static const uint8_t digest[SE050_P256_DIGEST_LEN] = {1, 2, 3};
     uint8_t sig[SE050_P256_SIGNATURE_MAX], pub[SE050_P256_PUBLIC_LEN] = {0x04, 9, 9}, secret[SE050_P256_SECRET_LEN];
+    static const struct se050_policy_rule rules[] = {
+        {SE050_USER_ANY, SE050_ALLOW_KA | SE050_ALLOW_READ | SE050_ALLOW_DELETE}};
 
     se050_p256_generate(&t, 0x00C0FFEE, &sw);
+    se050_p256_generate_with_policy(&t, 0x00C0FFEE, rules, 1, &sw);
     se050_p256_public_key(&t, 0x00C0FFEE, sig, &sw);
     se050_p256_sign(&t, 0x00C0FFEE, digest, sig, sizeof(sig), &len, &sw);
     se050_p256_verify(&t, 0x00C0FFEE, digest, sig, sizeof(sig), &res, &sw);

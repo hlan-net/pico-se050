@@ -138,7 +138,7 @@
 #include <string.h>
 
 #include "se050_apdu_internal.h"
-#include "se050_t1_internal.h"
+#include "se050_t1_internal.h" /* se050_t1_wipe */
 
 static void put_id(uint8_t *p, uint32_t id) {
   p[0] = (uint8_t) (id >> 24);
@@ -257,14 +257,6 @@ static bool userid_len(size_t len) {
   return len >= SE050_USERID_MIN && len <= SE050_USERID_MAX;
 }
 
-/* The last block sent stays in the transport, to be sent again if the
- * chip asks: after a command that carried a UserID's value it is zeroed.
- * Only once the exchange is over, with an answer. */
-static void forget_sent(struct se050_t1 *t) {
-  se050_t1_wipe(t->last, sizeof(t->last));
-  t->last_len = 0;
-}
-
 size_t se050_cmd_userid_create(uint32_t id, const uint8_t *value, size_t len, uint8_t cmd[SE050_CMD_USERID_CREATE_MAX]) {
   size_t i = 5;
 
@@ -350,7 +342,6 @@ int se050_userid_create(struct se050_t1 *t, uint32_t id, const uint8_t *value, s
   if (cmd_len == 0) return SE050_T1_ERR_ARG;
   r = once_no_data(t, cmd, cmd_len, sw);
   se050_t1_wipe(cmd, sizeof(cmd));
-  if (r == SE050_T1_OK || r == SE050_ERR_SW) forget_sent(t);
   return r;
 }
 
@@ -384,7 +375,6 @@ int se050_session_open(struct se050_t1 *t, struct se050_session *s, uint32_t use
   memcpy(cmd + 7, value, len);
   r = se050_exchange_once(t, cmd, 7 + len, &n, sw);
   se050_t1_wipe(cmd, sizeof(cmd));
-  if (r == SE050_T1_OK || r == SE050_ERR_SW) forget_sent(t);
   if (r == SE050_T1_OK && n != 0) r = SE050_ERR_FORMAT;
   if (r != SE050_T1_OK) {
     /* not open, as far as this side knows */

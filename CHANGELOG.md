@@ -78,7 +78,8 @@ pair with a policy set, which has run on a part with one set.
 ### Changed
 
 - `struct se050_t1` has one more member, `session`, which the default
-  build never sets.
+  build never sets. `se050_scp03_open` is refused while it is set: the
+  channel is opened before a session.
 - These eleven are **verified** on an SE050E2 (applet 7.2.0,
   OM-SE050ARD-E board), as they were in 0.4.0
   ([#23](https://github.com/hlan-net/pico-se050/issues/23)).

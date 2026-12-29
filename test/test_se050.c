@@ -3222,6 +3222,8 @@ static void session_life_open(void) {
         se050_session_open(&t, &second, PIN_ID, pin, sizeof(pin), &sw) == SE050_T1_ERR_ARG &&
             se050_userid_create(&t, PIN_ID + 1, pin, sizeof(pin), &sw) == SE050_T1_ERR_ARG &&
             se050_select(&t, attr, sizeof(attr), &n, &sw) == SE050_T1_ERR_ARG && fake.writes == writes);
+  check("session: ... and a Platform SCP03 channel is not opened: nothing is sent, the session stays, no channel is attached",
+        scp_open() == SE050_T1_ERR_ARG && fake.writes == writes && t.session == &session && !t.scp03);
 }
 
 /* The key in the session, and closing. */

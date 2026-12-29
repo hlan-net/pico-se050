@@ -208,7 +208,10 @@ int se050_p256_generate_with_policy(struct se050_t1 *t, uint32_t id, const struc
  * se050_p256.h and this header goes in it, but se050_select, which is
  * refused with SE050_T1_ERR_ARG (close or forget the session first), and
  * se050_userid_create and se050_session_open, refused the same way. The
- * session goes inside a Platform SCP03 channel when one is attached.
+ * session goes inside a Platform SCP03 channel when one is attached: OPEN
+ * THE CHANNEL FIRST. se050_scp03_open is refused with SE050_T1_ERR_ARG
+ * while a session is attached: its commands would go around the session,
+ * and its SELECT ends the chip's sessions.
  */
 #define SE050_USERID_MIN 4
 #define SE050_USERID_MAX 16
@@ -236,8 +239,9 @@ void se050_cmd_session_create(uint32_t user, uint8_t cmd[11]);
  * Identifiers as for se050_p256_generate. The object must not exist: call
  * se050_check_object_exists first; what the chip answers otherwise is TO
  * BE CHECKED (6985, by a report on NXP's forum). Not in a session.
- * The value is zeroed in this call's own copies and in the transport's
- * last block; the caller's is the caller's. */
+ * The value is zeroed in this call's own copies, and the transport keeps
+ * nothing of an exchange once it has ended (se050_t1.c); the caller's
+ * copy is the caller's. */
 int se050_userid_create(struct se050_t1 *t, uint32_t id, const uint8_t *value, size_t len, uint16_t *sw);
 
 /* CreateSession with UserID user, then VerifySessionUserID with the value

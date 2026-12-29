@@ -114,6 +114,7 @@ struct se050_t1_stats {
 };
 
 struct se050_scp03;
+struct se050_session;
 
 struct se050_t1 {
   struct i2c_bus bus;
@@ -157,6 +158,11 @@ struct se050_t1 {
    * NULL: in the clear. While it is set, se050_t1_transceive and
    * se050_t1_transceive_once refuse to send: they would go around it. */
   struct se050_scp03 *scp03;
+  /* UNVERIFIED, and NULL in the default build, which has nothing that sets
+   * it: the session the commands are sent in (se050_unverified.h,
+   * "Sessions"), set by se050_session_open and cleared by
+   * se050_session_close and se050_session_forget. */
+  struct se050_session *session;
   /* The answer buffer of the commands of se050_apdu.h: the caller's, given
    * with se050_set_buffer. The transport does not look at it. */
   uint8_t *answer;

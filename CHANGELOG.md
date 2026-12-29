@@ -7,6 +7,41 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ## [Unreleased]
 
+### Added
+
+- **Unverified, not run on a part:** sessions opened with a UserID (a
+  PIN), for keys whose policy names a user. `se050_userid_create`
+  writes a UserID, `se050_session_open` opens a session with it
+  (CreateSession, then VerifySessionUserID), `se050_session_close`
+  closes it and `se050_session_forget` drops it without sending
+  (`src/se050_unverified.h`, built only with `SE050_UNVERIFIED`). While
+  a session is attached every command goes in it, wrapped in
+  ProcessSessionCmd, inside the Platform SCP03 channel if there is one.
+  A policy rule that names the UserID then holds for the session, so a
+  key pair can be made that agrees on a key only after the PIN is shown.
+  Nothing the library sends can leave an object that cannot be deleted:
+  a UserID is always written with the policy "all other users may
+  delete" (without a policy set nobody could delete it), a maximum of
+  attempts is never sent, and no session is opened with the applet's own
+  authentication objects. **The price, for now: someone who can talk to
+  the chip can delete the UserID and write their own**, so this keeps
+  out a mistake and not an attacker on the bus; and the value crosses
+  the bus in the clear unless a Platform SCP03 channel is attached.
+  `docs/se050.md`, "Sessions", has the bytes, the sources and what is to
+  be checked. `examples/pico_verify` built with `-DVERIFY_SESSION=ON`
+  runs it on a part and deletes what it made (image
+  `pico_se050_verify_session`), and `-DVERIFY_CLEANUP=ON` now deletes
+  the example's UserID too (image `pico_se050_verify_cleanup`, new among
+  the release's files).
+
+### Changed
+
+- `struct se050_t1` has one more member, `session`, which the default
+  build never sets. `se050_scp03_open` is refused while it is set: the
+  channel is opened before a session.
+- `make test-verify` runs the example twice again: from the default
+  library, and with `SE050_UNVERIFIED` for the session run.
+
 ## [0.5.0] - 2026-12-29
 
 The commands that joined unverified in 0.4.0 have run on a part and are

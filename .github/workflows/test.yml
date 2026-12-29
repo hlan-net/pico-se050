@@ -150,6 +150,20 @@ jobs:
             cmake --build build-pico_verify_policy-$b -j4
             cp build-pico_verify_policy-$b/pico_se050_verify.uf2 out/pico_se050_verify_policy-$b.uf2
           done
+          # ... as the image that writes a UserID, opens a session with it
+          # and deletes what it made: unverified commands too.
+          for b in pico pico2; do
+            cmake -S examples/pico_verify -B build-pico_verify_session-$b -DPICO_BOARD=$b -DVERIFY_SESSION=ON
+            cmake --build build-pico_verify_session-$b -j4
+            cp build-pico_verify_session-$b/pico_se050_verify.uf2 out/pico_se050_verify_session-$b.uf2
+          done
+          # ... and as the image that deletes what a run that stopped
+          # early left behind.
+          for b in pico pico2; do
+            cmake -S examples/pico_verify -B build-pico_verify_cleanup-$b -DPICO_BOARD=$b -DVERIFY_CLEANUP=ON
+            cmake --build build-pico_verify_cleanup-$b -j4
+            cp build-pico_verify_cleanup-$b/pico_se050_verify.uf2 out/pico_se050_verify_cleanup-$b.uf2
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uf2

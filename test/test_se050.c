@@ -18,7 +18,7 @@
 #include "se050_scp03.h"
 #include "se050_p256.h"
 #include "se050_t1.h"
-#include "se050_unverified.h" /* no command now; it must still compile */
+#include "se050_unverified.h"
 #include "fake_se050.h"
 
 static int failures, checks;
@@ -2987,6 +2987,435 @@ static void test_policies(void) {
   test_policy_transport();
 }
 
+/* ---- sessions opened with a UserID ------------------------------------- */
+
+#define PIN_ID 0x00C0FFE0u
+static const uint8_t pin[6] = {'1', '2', '3', '4', '5', '6'};
+/* WriteUserID for PIN_ID with that value, written here by hand */
+static const uint8_t pin_create_cmd[30] = {0x80, 0x41, 0x07, 0x00, 0x19, 0x11, 0x09, 0x08, 0x00, 0x00,
+                                           0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x41, 0x04, 0x00, 0xC0,
+                                           0xFF, 0xE0, 0x42, 0x06, '1',  '2',  '3',  '4',  '5',  '6'};
+/* A key only the session's user may use; anyone may delete it. */
+static const struct se050_policy_rule policy_pin[] = {{SE050_USER_ANY, SE050_ALLOW_DELETE},
+                                                      {PIN_ID, SE050_ALLOW_KA | SE050_ALLOW_READ}};
+
+static struct se050_session session;
+
+/* The last block the model took, without the three bytes before the
+ * command and the two after: the command as it was on the bus. */
+static const uint8_t *sent;
+static size_t sent_len;
+static void keep_sent(void *ctx, bool to_chip, const uint8_t *frame, size_t len) {
+  static uint8_t copy[SE050_T1_FRAME_MAX];
+
+  (void) ctx;
+  if (!to_chip || len < 5 || (frame[1] & 0x80)) return;
+  memcpy(copy, frame + 3, len - 5);
+  sent = copy;
+  sent_len = len - 5;
+}
+
+static void start_sessions(void) {
+  start_keys();
+  fake.session_on = true;
+  t.trace = keep_sent;
+  sent_len = 0;
+}
+
+/* The bytes of the commands, and of a command wrapped for a session. */
+static void test_session_bytes(void) {
+  static const struct se050_session s = {{0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7}, PIN_ID};
+  uint8_t cmd[SE050_CMD_USERID_CREATE_MAX + 4];
+  uint8_t in[300];
+  uint8_t out[300];
+  size_t n;
+  int r;
+
+  memset(cmd, 0xEE, sizeof(cmd));
+  n = se050_cmd_userid_create(PIN_ID, pin, sizeof(pin), cmd);
+  check("session: WriteUserID is exactly 80 41 07 00 19, 11 09 08 00000000 00040000, 41 04 00 C0 FF E0, 42 06 and the value",
+        n == 30 && !memcmp(cmd, pin_create_cmd, 30) && cmd[30] == 0xEE);
+  memset(in, 0x5A, 16);
+  n = se050_cmd_userid_create(PIN_ID, in, 16, cmd);
+  check("session: with a value of 16 bytes it is 40 bytes and stays in its array",
+        n == 40 && n == SE050_CMD_USERID_CREATE_MAX && cmd[4] == 35 && cmd[23] == 16 && cmd[40] == 0xEE);
+  check("session: a value of 3 or 17 bytes, or none, makes no command",
+        se050_cmd_userid_create(PIN_ID, pin, 3, cmd) == 0 && se050_cmd_userid_create(PIN_ID, in, 17, cmd) == 0 &&
+            se050_cmd_userid_create(PIN_ID, NULL, 6, cmd) == 0);
+  se050_cmd_session_create(PIN_ID, cmd);
+  check("session: CreateSession is exactly 80 04 00 1B 06 41 04 00 C0 FF E0",
+        !memcmp(cmd, ((const uint8_t[]){0x80, 0x04, 0x00, 0x1B, 0x06, 0x41, 0x04, 0x00, 0xC0, 0xFF, 0xE0}), 11));
+
+  /* ProcessSessionCmd, as [P&T] se05x_Transform writes it */
+  r = se050_session_wrap(&s, ((const uint8_t[]){0x80, 0x04, 0x00, 0x1C}), 4, out, sizeof(out), &n);
+  check("session: CloseSession in a session is 80 05 00 00 10, 10 08 <session>, 41 04 80 04 00 1C",
+        r == SE050_T1_OK && n == 21 &&
+            !memcmp(out, ((const uint8_t[]){0x80, 0x05, 0x00, 0x00, 0x10, 0x10, 0x08, 0xA0, 0xA1, 0xA2, 0xA3,
+                                            0xA4, 0xA5, 0xA6, 0xA7, 0x41, 0x04, 0x80, 0x04, 0x00, 0x1C}),
+                    21));
+  r = se050_session_wrap(&s, ((const uint8_t[]){0x80, 0x04, 0x00, 0x20, 0x00}), 5, out, sizeof(out), &n);
+  check("session: a command with no data (GetVersion, 80 04 00 20 00) goes in as its four header bytes",
+        r == SE050_T1_OK && n == 21 && out[4] == 0x10 && out[16] == 0x04 && !memcmp(out + 17, "\x80\x04\x00\x20", 4));
+  se050_cmd_delete_object(KEY_ID, in);
+  r = se050_session_wrap(&s, in, 11, out, sizeof(out), &n);
+  check("session: a command with a one-byte Lc goes in whole: Lc 17h outside, 41 0B and the command",
+        r == SE050_T1_OK && n == 28 && out[4] == 0x17 && out[15] == 0x41 && out[16] == 0x0B && !memcmp(out + 17, in, 11));
+  memset(in, 0x04, 82);
+  se050_cmd_p256_ecdh(KEY_ID, in + 100, in);
+  r = se050_session_wrap(&s, in, 82, out, sizeof(out), &n);
+  check("session: a command with an extended Lc and Le 00 00 (ECDH) goes in without its Le, under an extended Lc and "
+        "Le 00 00 outside",
+        r == SE050_T1_OK && n == 7 + 12 + 80 + 2 && out[4] == 0x00 && out[5] == 0x00 && out[6] == 92 && out[17] == 0x41 &&
+            out[18] == 80 && !memcmp(out + 19, in, 80) && out[99] == 0x00 && out[100] == 0x00);
+  {
+    static const uint8_t select[22] = {0x00, 0xA4, 0x04, 0x00, 0x10};
+    static const uint8_t odd[7] = {0x80, 0x04, 0x00, 0x22, 0x03, 0x41, 0x01}; /* Lc says three, two follow */
+    int ok = se050_session_wrap(&s, select, sizeof(select), out, sizeof(out), &n) == SE050_T1_ERR_ARG && n == 0;
+
+    ok &= se050_session_wrap(&s, odd, sizeof(odd), out, sizeof(out), &n) == SE050_T1_ERR_ARG;
+    ok &= se050_session_wrap(&s, odd, 3, out, sizeof(out), &n) == SE050_T1_ERR_ARG;
+    ok &= se050_session_wrap(NULL, odd, 4, out, sizeof(out), &n) == SE050_T1_ERR_ARG;
+    se050_cmd_delete_object(KEY_ID, in);
+    ok &= se050_session_wrap(&s, in, 11, out, 27, &n) == SE050_T1_ERR_ARG; /* one byte short */
+    in[4] = 0xF0; /* a command of 245 bytes: more than one byte of Lc outside takes */
+    ok &= se050_session_wrap(&s, in, 245, out, sizeof(out), &n) == SE050_T1_ERR_ARG;
+    check("session: SELECT, a command whose length does not fit its Lc, one too long, and a buffer too small are not wrapped", ok);
+  }
+}
+
+/* What is refused with nothing sent, and what the model's own list holds. */
+static void test_session_refused(void) {
+  static const uint32_t not_users[] = {0x00000000, 0x7C000000, 0x7FFF0200, 0x7FFF0205, 0xF0000100, 0xFFFFFFFF};
+  size_t dl;
+  uint16_t sw;
+  unsigned writes;
+  int ok;
+  int r;
+
+  start_keys();
+  r = se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: without the model's `sessions`, WriteUserID counts as a command that may not reach the chip",
+        r == SE050_T1_OK && fake.forbidden == 1);
+  fake.forbidden = 0; /* counted on purpose */
+
+  start_sessions();
+  writes = fake.writes;
+  ok = 1;
+  for (size_t i = 0; i < sizeof(not_users) / sizeof(not_users[0]); i++) {
+    ok &= se050_userid_create(&t, not_users[i], pin, sizeof(pin), &sw) == SE050_T1_ERR_ARG;
+    ok &= se050_session_open(&t, &session, not_users[i], pin, sizeof(pin), &sw) == SE050_T1_ERR_ARG;
+  }
+  check("session: a UserID outside the user range is not written, and no session is created with one: not with the "
+        "applet's own authentication objects (7FFF0200h transport, 7FFF0205h factory reset)",
+        ok && fake.writes == writes && !t.session);
+  ok = se050_userid_create(&t, PIN_ID, pin, 3, &sw) == SE050_T1_ERR_ARG;
+  ok &= se050_userid_create(&t, PIN_ID, answer_buf, 17, &sw) == SE050_T1_ERR_ARG;
+  ok &= se050_userid_create(&t, PIN_ID, NULL, 6, &sw) == SE050_T1_ERR_ARG;
+  ok &= se050_session_open(&t, &session, PIN_ID, pin, 3, &sw) == SE050_T1_ERR_ARG;
+  ok &= se050_session_open(&t, &session, PIN_ID, NULL, 6, &sw) == SE050_T1_ERR_ARG;
+  ok &= se050_session_open(&t, NULL, PIN_ID, pin, 6, &sw) == SE050_T1_ERR_ARG;
+  ok &= se050_session_close(&t, &sw) == SE050_T1_ERR_ARG;
+  se050_session_forget(&t);
+  check("session: a value of the wrong length, no value, no session to fill and closing with none open send nothing",
+        ok && fake.writes == writes);
+  {
+    /* the model's own list, written apart */
+    static const uint8_t no_policy[19] = {0x80, 0x41, 0x07, 0x00, 0x0E, 0x41, 0x04, 0x00, 0xC0, 0xFF,
+                                          0xE0, 0x42, 0x06, '1',  '2',  '3',  '4',  '5',  '6'};
+    static const uint8_t reserved_session[11] = {0x80, 0x04, 0x00, 0x1B, 0x06, 0x41, 0x04, 0x7F, 0xFF, 0x02, 0x05};
+    uint8_t c[40];
+
+    (void) se050_exchange_once(&t, no_policy, sizeof(no_policy), &dl, &sw);
+    ok = fake.forbidden == 1;
+    memcpy(c, pin_create_cmd, 30);
+    c[13] = 0x00; /* the policy without ALLOW_DELETE: READ alone */
+    c[12] = 0x20;
+    (void) se050_exchange_once(&t, c, 30, &dl, &sw);
+    ok &= fake.forbidden == 2;
+    memcpy(c, pin_create_cmd, 16); /* a maximum of attempts, tag 12h, after the policy */
+    memcpy(c + 16, "\x12\x02\x00\x03", 4);
+    memcpy(c + 20, pin_create_cmd + 16, 14);
+    c[4] = 0x1D;
+    (void) se050_exchange_once(&t, c, 34, &dl, &sw);
+    ok &= fake.forbidden == 3;
+    (void) se050_exchange_once(&t, reserved_session, sizeof(reserved_session), &dl, &sw);
+    ok &= fake.forbidden == 4;
+    check("session: the model counts a UserID with no policy, one nobody may delete, one with a maximum of attempts, and a "
+          "session with the factory reset object as commands that may not reach the chip, and writes nothing",
+          ok && fake.nuserids == 0 && fake.userid_cmds == 0 && fake.session_create_cmds == 0);
+    fake.forbidden = 0;     /* sent on purpose */
+    fake.unknown_apdus = 0; /* and unknown to the model on purpose */
+    se050_forget_answer(&t);
+  }
+}
+
+/* A UserID and a key only its session may use; outside a session the key is refused. */
+static void session_life_objects(void) {
+  uint8_t peer[65];
+  uint8_t secret[32];
+  uint8_t pub[65];
+  uint8_t attr[64];
+  uint8_t scratch[SE050_P256_SIGNATURE_MAX];
+  struct se050_attributes a;
+  size_t n;
+  uint16_t sw;
+  int r;
+
+  policy_inputs(secret, peer, scratch);
+  start_sessions();
+  r = se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: WriteUserID: the model holds the UserID, and the bytes on the bus were the ones above",
+        r == SE050_T1_OK && sw == 0x9000 && fake.nuserids == 1 && fake.userid_cmds == 1 && sent_len == 30 &&
+            !memcmp(sent, pin_create_cmd, 30));
+  check("session: the value is not left in the answer buffer or in the transport's last block",
+        all_zero(answer_buf, sizeof(answer_buf)) && all_zero(t.last, sizeof(t.last)) && t.last_len == 0);
+  r = se050_read_attributes(&t, PIN_ID, attr, sizeof(attr), &n, &sw);
+  check("session: its attributes, as the model has them: type 0Ch, an authentication object, the policy as sent",
+        r == SE050_T1_OK && se050_parse_attributes(attr, n, &a) == SE050_T1_OK && a.type == 0x0C && a.auth == 0x02 &&
+            a.policy_len == 9 && !memcmp(a.policy, pin_create_cmd + 7, 9));
+  r = se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: WriteUserID over it is refused by the model (6985) and changes nothing", r == SE050_ERR_SW && sw == 0x6985 &&
+                                                                                          fake.nuserids == 1);
+  r = se050_p256_generate_with_policy(&t, KEY_ID, policy_pin, 2, &sw);
+  check("session: a key pair whose set names the UserID: all other users delete, the UserID agrees and reads",
+        r == SE050_T1_OK && fake.nkeys == 1);
+
+  /* outside a session */
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  check("session: outside a session, ECDH with that key is refused (6986)", r == SE050_ERR_SW && sw == 0x6986);
+  r = se050_p256_public_key(&t, KEY_ID, pub, &sw);
+  check("session: ... and so is reading its public key", r == SE050_ERR_SW && sw == 0x6986);
+}
+
+/* A wrong value, the right one, and what is refused while a session is attached. */
+static void session_life_open(void) {
+  uint8_t attr[64];
+  struct se050_session second;
+  size_t n;
+  uint16_t sw;
+  unsigned writes;
+  int r;
+
+  /* a wrong value */
+  r = se050_session_open(&t, &session, PIN_ID, (const uint8_t *) "123457", 6, &sw);
+  check("session: a wrong value: SE050_ERR_SW with 6985, no session attached, the session zeroed",
+        r == SE050_ERR_SW && sw == 0x6985 && !t.session && all_zero((const uint8_t *) &session, sizeof(session)) &&
+            fake.session_create_cmds == 1 && fake.session_verify_cmds == 1);
+  check("session: ... and the value tried is not left in the transport's last block", all_zero(t.last, sizeof(t.last)));
+
+  /* the right one */
+  r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: the right value opens a session: attached, with the identifier the model gave",
+        r == SE050_T1_OK && sw == 0x9000 && t.session == &session && session.user == PIN_ID &&
+            !memcmp(session.id, fake.sessions[1].id, 8) && fake.sessions[1].state == 2);
+  check("session: VerifySessionUserID went in the session: 80 05 00 00 19, 10 08 <session>, 41 0D, 80 04 00 2C 08 41 06 "
+        "and the value",
+        sent_len == 30 && !memcmp(sent, "\x80\x05\x00\x00\x19\x10\x08", 7) && !memcmp(sent + 7, session.id, 8) &&
+            !memcmp(sent + 15, "\x41\x0D\x80\x04\x00\x2C\x08\x41\x06", 9) && !memcmp(sent + 24, pin, 6));
+  writes = fake.writes;
+  check("session: with one attached, another is not opened, a UserID is not written and SELECT is not sent",
+        se050_session_open(&t, &second, PIN_ID, pin, sizeof(pin), &sw) == SE050_T1_ERR_ARG &&
+            se050_userid_create(&t, PIN_ID + 1, pin, sizeof(pin), &sw) == SE050_T1_ERR_ARG &&
+            se050_select(&t, attr, sizeof(attr), &n, &sw) == SE050_T1_ERR_ARG && fake.writes == writes);
+  check("session: ... and a Platform SCP03 channel is not opened: nothing is sent, the session stays, no channel is attached",
+        scp_open() == SE050_T1_ERR_ARG && fake.writes == writes && t.session == &session && !t.scp03);
+}
+
+/* The key in the session, and closing. */
+static void session_life_use(void) {
+  uint8_t digest[32];
+  uint8_t peer[65];
+  uint8_t sig[SE050_P256_SIGNATURE_MAX];
+  uint8_t secret[32];
+  uint8_t pub[65];
+  uint8_t exists;
+  size_t n;
+  uint16_t sw;
+  int r;
+
+  policy_inputs(digest, peer, sig);
+  /* in the session */
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  check("session: in the session, ECDH works, and went as ProcessSessionCmd with an extended Lc",
+        r == SE050_T1_OK && fake.ecdh_cmds == 2 && fake.session_run == 1 && sent_len == 101 && sent[1] == 0x05 && sent[4] == 0x00);
+  r = se050_p256_public_key(&t, KEY_ID, pub, &sw);
+  check("session: ... and the public key can be read", r == SE050_T1_OK && pub[0] == 0x04);
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &n, &sw);
+  check("session: signing, which the UserID's rule does not have, is refused (6986)", r == SE050_ERR_SW && sw == 0x6986);
+  r = se050_delete_object(&t, KEY_ID, &sw);
+  check("session: deleting is refused in the session: the UserID's own rule overrides the one for all other users",
+        r == SE050_ERR_SW && sw == 0x6986 && fake.nkeys == 1);
+  r = se050_check_object_exists(&t, KEY_ID, &exists, &sw);
+  check("session: a command that only reads goes in the session too", r == SE050_T1_OK && exists == SE050_RESULT_SUCCESS &&
+                                                                       fake.session_run == 5);
+  {
+    uint8_t rnd[8];
+
+    r = se050_get_random(&t, rnd, sizeof(rnd), &sw);
+    check("session: ... and GetRandom, with its extended Lc", r == SE050_T1_OK && fake.session_run == 6);
+  }
+
+  /* closing */
+  r = se050_session_close(&t, &sw);
+  check("session: CloseSession: sent in the session, the model's session gone, nothing attached, the session zeroed",
+        r == SE050_T1_OK && fake.session_close_cmds == 1 && fake.sessions[1].state == 0 && !t.session &&
+            all_zero((const uint8_t *) &session, sizeof(session)) && sent_len == 21);
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  check("session: after it, ECDH is refused again", r == SE050_ERR_SW && sw == 0x6986);
+}
+
+/* The chip's two places, selecting again, and taking everything away. */
+static void session_life_places(void) {
+  uint8_t attr[64];
+  size_t n;
+  uint16_t sw;
+  int r;
+
+  /* the session created by the wrong value is still in the model: one more fits, a third does not */
+  r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: the model keeps a session that was created and not opened: the second place opens", r == SE050_T1_OK);
+  se050_session_forget(&t);
+  check("session: forgetting detaches and zeroes, and sends nothing", !t.session && all_zero((const uint8_t *) &session, sizeof(session)));
+  r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: with both places taken CreateSession is refused by the model, and nothing is attached",
+        r == SE050_ERR_SW && sw == 0x6985 && !t.session);
+  r = se050_select(&t, attr, sizeof(attr), &n, &sw);
+  check("session: selecting the applet again ends the model's sessions", r == SE050_T1_OK && fake.sessions[0].state == 0 &&
+                                                                          fake.sessions[1].state == 0);
+  r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: ... and one opens again", r == SE050_T1_OK && t.session == &session);
+
+  /* everything can be taken away again, from outside a session */
+  r = se050_session_close(&t, &sw);
+  r |= se050_delete_object(&t, KEY_ID, &sw);
+  check("session: the key is deleted outside the session, by the rule for all other users", r == SE050_T1_OK && fake.nkeys == 0);
+  r = se050_delete_object(&t, PIN_ID, &sw);
+  check("session: ... and so is the UserID: the model holds what it held before",
+        r == SE050_T1_OK && fake.nuserids == 0 && fake.nids == 4);
+  r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: with the UserID gone, CreateSession is refused", r == SE050_ERR_SW && !t.session);
+  check("session: nothing in all this was outside the list of what may reach the chip", fake.forbidden == 0 && fake.unknown_apdus == 0);
+}
+
+/* The UserID deleted in its own session. */
+static void session_life_own_delete(void) {
+  uint8_t exists;
+  uint16_t sw;
+  int r;
+
+  /* the UserID deleted in its own session: the session ends */
+  start_sessions();
+  r = se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  r |= se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  r |= se050_delete_object(&t, PIN_ID, &sw);
+  check("session: the UserID deleted in its own session: allowed by its policy, and the model's session is gone",
+        r == SE050_T1_OK && fake.nuserids == 0 && fake.sessions[0].state == 0);
+  r = se050_check_object_exists(&t, PIN_ID, &exists, &sw);
+  check("session: ... this side does not know: the next command is refused, until the session is forgotten",
+        r == SE050_ERR_SW && sw == 0x6985);
+  se050_session_forget(&t);
+  r = se050_check_object_exists(&t, PIN_ID, &exists, &sw);
+  check("session: ... and then the chip says the UserID is not there", r == SE050_T1_OK && exists == SE050_RESULT_FAILURE &&
+                                                                        fake.forbidden == 0);
+}
+
+/* A UserID, a key only its session may use, and the session from open to close. */
+static void test_session_life(void) {
+  session_life_objects();
+  session_life_open();
+  session_life_use();
+  session_life_places();
+  session_life_own_delete();
+}
+
+/* At most once, answers of another form, and through Platform SCP03. */
+static void test_session_transport(void) {
+  uint8_t peer[65];
+  uint8_t digest[32];
+  uint8_t sig[SE050_P256_SIGNATURE_MAX];
+  uint8_t secret[32];
+  uint16_t sw;
+  unsigned writes;
+  int r;
+
+  policy_inputs(digest, peer, sig);
+  start_sessions();
+  fake.r_instead = 1;
+  fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0));
+  writes = fake.i_blocks_in;
+  r = se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: WriteUserID, and the chip asks again: sent once, SE050_T1_ERR_UNKNOWN",
+        r == SE050_T1_ERR_UNKNOWN && fake.i_blocks_in == writes + 1 && fake.userid_cmds == 0);
+
+  start_sessions();
+  (void) se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  fake.r_instead = 1;
+  fake.r_instead_pcb = (uint8_t) (0x81 | (t.ns ? 0x10 : 0));
+  writes = fake.i_blocks_in;
+  r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: CreateSession, and the chip asks again: sent once, SE050_T1_ERR_UNKNOWN, nothing attached",
+        r == SE050_T1_ERR_UNKNOWN && fake.i_blocks_in == writes + 1 && !t.session);
+
+  start_sessions();
+  (void) se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  fake.mute_before = fake.apdus + 2; /* CreateSession is taken, VerifySessionUserID is lost */
+  r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: VerifySessionUserID lost on its way: SE050_T1_ERR_UNKNOWN, nothing attached, the session zeroed",
+        r == SE050_T1_ERR_UNKNOWN && !t.session && all_zero((const uint8_t *) &session, sizeof(session)) &&
+            fake.session_create_cmds == 1 && fake.session_verify_cmds == 0);
+
+  start_sessions();
+  (void) se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  fake.session_id_len = 7;
+  r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: a session identifier of seven bytes is refused, and nothing is sent in a session",
+        r == SE050_ERR_FORMAT && !t.session && fake.session_cmds == 0);
+  se050_forget_answer(&t);
+  fake.session_id_len = 0;
+  fake.session_extra_data = true;
+  r = se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: VerifySessionUserID answered with data before the status word is refused, and nothing is attached",
+        r == SE050_ERR_FORMAT && sw == 0x9000 && !t.session);
+  se050_forget_answer(&t);
+
+  start_sessions();
+  (void) se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  (void) se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  fake.mute_before = fake.apdus + 1;
+  r = se050_session_close(&t, &sw);
+  check("session: CloseSession lost on its way: SE050_T1_ERR_UNKNOWN, and the session is detached all the same",
+        r == SE050_T1_ERR_UNKNOWN && !t.session && fake.sessions[0].state == 2);
+
+  /* through a Platform SCP03 channel: the session inside it */
+  start_sessions();
+  check("session: a channel opens", scp_open() == SE050_T1_OK);
+  r = se050_userid_create(&t, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: WriteUserID through the channel: the value is not on the bus in the clear",
+        r == SE050_T1_OK && fake.scp_plain_len == 30 && !memcmp(fake.scp_plain, pin_create_cmd, 30) && sent[0] == 0x84);
+  r = se050_p256_generate_with_policy(&t, KEY_ID, policy_pin, 2, &sw);
+  r |= se050_session_open(&t, &session, PIN_ID, pin, sizeof(pin), &sw);
+  check("session: a session opens inside the channel", r == SE050_T1_OK && t.session == &session && fake.sessions[0].state == 2 &&
+                                                        fake.scp_plain[1] == 0x05);
+  r = se050_p256_ecdh(&t, KEY_ID, peer, secret, &sw);
+  check("session: ECDH in the session in the channel", r == SE050_T1_OK && fake.session_run == 1);
+  r = se050_p256_sign(&t, KEY_ID, digest, sig, sizeof(sig), &(size_t){0}, &sw);
+  check("session: a refusal comes through both as a status word; the channel and the session stay",
+        r == SE050_ERR_SW && sw == 0x6986 && scp.open && t.session == &session);
+  r = se050_session_close(&t, &sw);
+  r |= se050_delete_object(&t, KEY_ID, &sw);
+  r |= se050_delete_object(&t, PIN_ID, &sw);
+  check("session: closed and both objects deleted through the channel; nothing forbidden",
+        r == SE050_T1_OK && fake.nkeys == 0 && fake.nuserids == 0 && fake.forbidden == 0 && fake.unknown_apdus == 0);
+  se050_scp03_close(&t, &scp);
+}
+
+static void test_sessions(void) {
+  test_session_bytes();
+  test_session_refused();
+  test_session_life();
+  test_session_transport();
+}
+
 int main(void) {
   test_crc();
   test_init();
@@ -3006,6 +3435,7 @@ int main(void) {
   test_object_reads();
   test_p256();
   test_policies();
+  test_sessions();
   reinit();
   if (forbidden_total) printf("     the last block that was not allowed had PCB %02x\n", forbidden_last);
   check("in all of the tests, no block outside the allowed list was written to the chip", forbidden_total == 0);

@@ -199,6 +199,10 @@ int se050_scp03_open(struct se050_t1 *t, struct se050_scp03 *s, const struct se0
 
   if (sw) *sw = 0;
   if (!t || !s || !keys || !host_challenge || !sw) return SE050_T1_ERR_ARG;
+  /* Not while a session is attached (se050_unverified.h; never in the
+   * default build): the commands below would go around it, and SELECT
+   * ends the chip's sessions. The channel is opened first. */
+  if (t->session) return SE050_T1_ERR_ARG;
   se050_wipe(s, sizeof(*s));
   t->scp03 = s; /* from here on, nothing of se050_apdu.h goes out in the clear */
 

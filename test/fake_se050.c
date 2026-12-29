@@ -58,6 +58,8 @@ void fake_se050_power_cycle(struct fake_se050 *f) {
   f->mute_after = f->mute_before = 0;
   f->scp_open = false; /* the channel does not outlive the power */
   f->scp_pending = false;
+  memset(f->sessions, 0, sizeof(f->sessions)); /* nor do the sessions (AN12413 3.6.5) */
+  f->session_user = 0;
 }
 
 /* Put a block on the way out; the faults apply to this sending only, and
@@ -232,6 +234,97 @@ static int key_kind(const uint8_t *c, size_t n) {
   return 0;
 }
 
+/* The sessions of se050_unverified.h, written here again from the same
+ * sources (se050_unverified.c; docs/se050.md, "Sessions"):
+ * WriteUserID: 80 41 07 00, Lc, 11 09 08 00000000 00040000 (the one
+ * policy this library may send with it: all other users may delete), 41 04
+ * and the identifier, 42 and a value of 4 to 16 bytes. No tag 12h.
+ * CreateSession: 80 04 00 1B 06 41 04 and the identifier.
+ * ProcessSessionCmd: 80 05 00 00, Lc, 10 08 and the session identifier, 41
+ * and the command inside: its header, and Lc and data if it has data, and
+ * no Le. With a one-byte Lc outside the command inside has a one-byte Lc
+ * or no data; with 00 and two bytes outside, and Le 00 00 after, it has
+ * an extended Lc. In it: VerifySessionUserID, 80 04 00 2C, Lc, 41 and the
+ * value; CloseSession, 80 04 00 1C. */
+static const uint8_t userid_head[4] = {0x80, 0x41, 0x07, 0x00};
+static const uint8_t userid_policy[11] = {0x11, 0x09, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00};
+static const uint8_t session_create_head[7] = {0x80, 0x04, 0x00, 0x1B, 0x06, 0x41, 0x04};
+static const uint8_t session_process_head[4] = {0x80, 0x05, 0x00, 0x00};
+static const uint8_t session_verify_head[4] = {0x80, 0x04, 0x00, 0x2C};
+static const uint8_t session_close[4] = {0x80, 0x04, 0x00, 0x1C};
+
+static bool is_write_userid(const uint8_t *c, size_t n) {
+  if (n < 28 || n > 40 || memcmp(c, userid_head, 4) != 0 || c[4] != n - 5) return false;
+  if (memcmp(c + 5, userid_policy, 11) != 0) return false;
+  return c[16] == 0x41 && c[17] == 0x04 && user_range(c + 18) && c[22] == 0x42 && c[23] == n - 24;
+}
+
+static bool is_create_session(const uint8_t *c, size_t n) {
+  return n == 11 && !memcmp(c, session_create_head, 7) && user_range(c + 7);
+}
+
+static bool is_verify_userid(const uint8_t *c, size_t n) {
+  return n >= 11 && n <= 23 && !memcmp(c, session_verify_head, 4) && c[4] == n - 5 && c[5] == 0x41 && c[6] == n - 7;
+}
+
+/* The outside of ProcessSessionCmd: where its data begins (*at), and
+ * whether Lc is extended, with Le 00 00 at the end. */
+static bool session_outer(const uint8_t *b, size_t n, size_t *at, bool *ext) {
+  size_t body;
+
+  if (n < 5 + 12 + 4 || memcmp(b, session_process_head, 4) != 0) return false;
+  *ext = b[4] == 0x00;
+  if (*ext) {
+    body = (size_t) b[5] << 8 | b[6];
+    *at = 7;
+    return body >= 12 + 4 && n == 7 + body + 2 && b[n - 2] == 0x00 && b[n - 1] == 0x00;
+  }
+  body = b[4];
+  *at = 5;
+  return body >= 12 + 4 && body != 0xFF && n == 5 + body;
+}
+
+/* The command inside, of inner bytes in cmd, made what it is outside a
+ * session: a 00 after a header with no data, but CloseSession's; Le 00 00
+ * after an extended Lc. */
+static bool session_inner(uint8_t *cmd, size_t inner, bool ext, size_t *cmd_len) {
+  *cmd_len = inner;
+  if (ext) {
+    if (inner < 8 || cmd[4] != 0x00 || inner != 7 + ((size_t) cmd[5] << 8 | cmd[6])) return false;
+    cmd[(*cmd_len)++] = 0x00;
+    cmd[(*cmd_len)++] = 0x00;
+    return true;
+  }
+  if (inner == 4) {
+    if (memcmp(cmd, session_close, 4) != 0) cmd[(*cmd_len)++] = 0x00;
+    return true;
+  }
+  return cmd[4] != 0x00 && inner == 5u + cmd[4];
+}
+
+/* ProcessSessionCmd: the session identifier, and the command inside as it
+ * is sent outside a session, to cmd. */
+static bool session_unwrap(const uint8_t *b, size_t n, const uint8_t **sid, uint8_t *cmd, size_t *cmd_len) {
+  size_t i;
+  size_t inner;
+  bool ext;
+
+  if (!session_outer(b, n, &i, &ext) || b[i] != 0x10 || b[i + 1] != 0x08) return false;
+  *sid = b + i + 2;
+  i += 10;
+  if (b[i++] != 0x41) return false;
+  inner = b[i++];
+  if (inner == 0x81) {
+    inner = b[i++];
+    if (inner < 0x80) return false;
+  } else if (inner > 0x7F) {
+    return false;
+  }
+  if (inner < 4 || i + inner + (ext ? 2 : 0) != n || inner > 290) return false;
+  memcpy(cmd, b + i, inner);
+  return session_inner(cmd, inner, ext, cmd_len);
+}
+
 /* ---- Platform SCP03, the chip's end ------------------------------------ */
 
 static void scp_kdf(const struct se050_aes *k, uint8_t constant, uint16_t bits, const uint8_t ctx[16], uint8_t out[16]) {
@@ -342,6 +435,25 @@ static bool scp_unwrap(const struct fake_se050 *f, const uint8_t *b, size_t n, u
 
 /* The commands that may reach the real chip, in the clear or (inner) in
  * the channel. */
+static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n, bool inner);
+
+/* What may be sent to a real chip of the sessions; in_session: b is the
+ * command inside ProcessSessionCmd. */
+static bool session_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n, bool in_session) {
+  uint8_t cmd[300];
+  const uint8_t *sid;
+  size_t cn;
+
+  if (!f->session_on) return false;
+  if (in_session) return is_verify_userid(b, n) || (n == 4 && !memcmp(b, session_close, 4));
+  if (is_write_userid(b, n) || is_create_session(b, n)) return true;
+  if (!session_unwrap(b, n, &sid, cmd, &cn)) return false;
+  if (session_allowed(f, cmd, cn, true)) return true;
+  /* not these three inside a session, and nothing of the channel or SELECT: inner */
+  if (is_write_userid(cmd, cn) || is_create_session(cmd, cn) || !memcmp(cmd, session_process_head, 4)) return false;
+  return apdu_allowed(f, cmd, cn, true);
+}
+
 static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n, bool inner) {
   if (!inner && n == 22)
     return b[0] == 0x00 && b[1] == 0xA4 && b[2] == 0x04 && b[3] == 0x00 && b[4] == 16 && !memcmp(b + 5, aid, 16) &&
@@ -363,6 +475,7 @@ static bool apdu_allowed(const struct fake_se050 *f, const uint8_t *b, size_t n,
   }
   if (is_read_only(b, n) || is_object_read(b, n)) return true;
   if (f->key_cmds && key_kind(b, n) != 0) return true;
+  if (session_allowed(f, b, n, false)) return true;
   return f->ext_allowed && f->ext_allowed(f->ext_ctx, b, n);
 }
 
@@ -488,8 +601,8 @@ static void key_signature(const struct fake_se050 *f, int k, const uint8_t diges
   sig[38] = (uint8_t) ((sig[38] & 0x7F) | 0x01);
 }
 
-/* The rule of the policy set that holds for a command outside a session:
- * the one for all other users. This model opens no session. With no
+/* The rule of the policy set that holds for a command: outside a session
+ * the one for all other users. With no
  * policy set the default applies, and everything is allowed. A command
  * the rule does not allow is answered 6986 ([P&T] names it "command not
  * allowed"; the sources do not say which status word a policy's refusal
@@ -497,28 +610,59 @@ static void key_signature(const struct fake_se050 *f, int k, const uint8_t diges
  * other commands it is this model's choice. */
 static bool key_may(const struct fake_se050 *f, int k, uint32_t bit) {
   if (f->key_policy_len[k] == 0) return true;
+  /* in a session, the rule for its UserID if the set has one: "a specific
+   * user policy overrides the policy for all other users" (AN12413 table 9) */
+  if (f->session_user)
+    for (size_t i = 0; i < f->key_policy_len[k]; i += 9)
+      if (be32(f->key_policy[k] + i + 1) == f->session_user) return (be32(f->key_policy[k] + i + 5) & bit) != 0;
   for (size_t i = 0; i < f->key_policy_len[k]; i += 9)
     if (be32(f->key_policy[k] + i + 1) == 0) return (be32(f->key_policy[k] + i + 5) & bit) != 0;
   return false;
 }
 
-static void forget_id(struct fake_se050 *f, uint32_t id) {
-  unsigned i;
+static int userid_index(const struct fake_se050 *f, uint32_t id) {
+  for (unsigned i = 0; i < f->nuserids; i++)
+    if (f->userids[i] == id) return (int) i;
+  return -1;
+}
+
+/* A UserID is deleted. In its own session, that session closes (AN12413
+ * 3.6.4); from elsewhere, a session opened with it stays (3.6.5). */
+static void forget_userid(struct fake_se050 *f, uint32_t id) {
+  int k = userid_index(f, id);
+  unsigned u;
+
+  if (k < 0) return;
+  u = (unsigned) k;
+  memmove(f->userids + u, f->userids + u + 1, (f->nuserids - u - 1) * sizeof(f->userids[0]));
+  memmove(f->userid_value + u, f->userid_value + u + 1, (f->nuserids - u - 1) * sizeof(f->userid_value[0]));
+  memmove(f->userid_len + u, f->userid_len + u + 1, f->nuserids - u - 1);
+  f->nuserids--;
+  if (f->session_user != id) return;
+  for (unsigned i = 0; i < FAKE_SE050_SESSIONS; i++)
+    if (f->sessions[i].state == 2 && f->sessions[i].user == id) memset(&f->sessions[i], 0, sizeof(f->sessions[i]));
+}
+
+static void forget_key(struct fake_se050 *f, uint32_t id) {
   int k = key_index(f, id);
 
-  for (i = 0; i < f->nids; i++)
+  if (k < 0) return;
+  memmove(f->keys + k, f->keys + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->keys[0]));
+  memmove(f->key_gen + k, f->key_gen + k + 1, f->nkeys - (unsigned) k - 1);
+  memmove(f->key_policy + k, f->key_policy + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->key_policy[0]));
+  memmove(f->key_policy_len + k, f->key_policy_len + k + 1, f->nkeys - (unsigned) k - 1);
+  f->nkeys--;
+}
+
+static void forget_id(struct fake_se050 *f, uint32_t id) {
+  for (unsigned i = 0; i < f->nids; i++)
     if (f->ids[i] == id) {
       memmove(f->ids + i, f->ids + i + 1, (f->nids - i - 1) * sizeof(f->ids[0]));
       f->nids--;
       break;
     }
-  if (k >= 0) {
-    memmove(f->keys + k, f->keys + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->keys[0]));
-    memmove(f->key_gen + k, f->key_gen + k + 1, f->nkeys - (unsigned) k - 1);
-    memmove(f->key_policy + k, f->key_policy + k + 1, (f->nkeys - (unsigned) k - 1) * sizeof(f->key_policy[0]));
-    memmove(f->key_policy_len + k, f->key_policy_len + k + 1, f->nkeys - (unsigned) k - 1);
-    f->nkeys--;
-  }
+  forget_userid(f, id);
+  forget_key(f, id);
 }
 
 /* The answers to the key commands. This model's choices, where
@@ -704,6 +848,142 @@ static size_t object_read(struct fake_se050 *f, const uint8_t *c, size_t len, ui
   }
 }
 
+static size_t answer(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw);
+
+static size_t session_extra(const struct fake_se050 *f, uint8_t *p) {
+  size_t i = 0;
+
+  if (f->session_extra_data) {
+    i = put_tlv41(f, p, 1);
+    p[i++] = 0x01;
+  }
+  return i;
+}
+
+/* The answers to WriteUserID, CreateSession and ProcessSessionCmd. This
+ * model's choices, where the sources say nothing: WriteUserID over an
+ * object that exists, 6985 (a report on NXP's forum has that for a
+ * UserID); with no room, 6A84; CreateSession with an object that is not a
+ * UserID of this model, or with both places taken, 6985, and A SESSION
+ * CREATED AND NOT OPENED KEEPS ITS PLACE until the applet is selected
+ * again or the power goes; ProcessSessionCmd for a session that is not
+ * there, a command other than VerifySessionUserID in one that is not
+ * open, VerifySessionUserID in one that is, and CloseSession in one that
+ * is not open ("only fully set-up sessions can be closed", AN12413 3.6.5),
+ * 6985. A wrong value is 6985 by AN12413 table 71, and leaves the session
+ * created. */
+static size_t userid_write(struct fake_se050 *f, const uint8_t *c, uint16_t *sw) {
+  uint32_t id = id_at(c + 18);
+
+  f->userid_cmds++;
+  if (f->sw_id_sw && id == f->sw_id) {
+    *sw = f->sw_id_sw;
+  } else if (holds(f, id)) {
+    *sw = 0x6985;
+  } else if (f->nuserids == FAKE_SE050_USERIDS || f->nids == FAKE_SE050_OBJECTS) {
+    *sw = 0x6A84;
+  } else {
+    f->userids[f->nuserids] = id;
+    f->userid_len[f->nuserids] = c[23];
+    memcpy(f->userid_value[f->nuserids++], c + 24, c[23]);
+    f->ids[f->nids++] = id;
+  }
+  return 0;
+}
+
+/* The place of the session with this identifier, or of a free one if sid
+ * is NULL; FAKE_SE050_SESSIONS if there is none. */
+static unsigned session_place(const struct fake_se050 *f, const uint8_t *sid) {
+  for (unsigned k = 0; k < FAKE_SE050_SESSIONS; k++) {
+    bool taken = f->sessions[k].state != 0;
+
+    if (sid ? taken && !memcmp(f->sessions[k].id, sid, 8) : !taken) return k;
+  }
+  return FAKE_SE050_SESSIONS;
+}
+
+static size_t session_create(struct fake_se050 *f, const uint8_t *c, uint8_t *p, uint16_t *sw) {
+  uint32_t id = id_at(c + 7);
+  size_t n = f->session_id_len ? f->session_id_len : 8;
+  unsigned k = session_place(f, NULL);
+  size_t i;
+
+  f->session_create_cmds++;
+  if (f->sw_id_sw && id == f->sw_id) {
+    *sw = f->sw_id_sw;
+    return 0;
+  }
+  if (userid_index(f, id) < 0 || k == FAKE_SE050_SESSIONS) {
+    *sw = 0x6985;
+    return 0;
+  }
+  f->sessions_made++;
+  for (i = 0; i < 8; i++) f->sessions[k].id[i] = (uint8_t) (0xD0 + 7 * i + 0x11 * f->sessions_made); /* made up */
+  f->sessions[k].user = id;
+  f->sessions[k].state = 1;
+  i = put_tlv41(f, p, n);
+  memset(p + i, 0xEE, n);
+  memcpy(p + i, f->sessions[k].id, n < 8 ? n : 8);
+  return i + n;
+}
+
+/* VerifySessionUserID in session k. */
+static size_t session_verify(struct fake_se050 *f, unsigned k, const uint8_t *cmd, uint8_t *p, uint16_t *sw) {
+  int u = userid_index(f, f->sessions[k].user);
+
+  f->session_verify_cmds++;
+  if (f->sessions[k].state != 1 || u < 0 || f->userid_len[u] != cmd[6] || memcmp(f->userid_value[u], cmd + 7, cmd[6]) != 0) {
+    *sw = 0x6985;
+    return 0;
+  }
+  f->sessions[k].state = 2;
+  return session_extra(f, p);
+}
+
+/* CloseSession in session k. */
+static size_t session_end(struct fake_se050 *f, unsigned k, uint8_t *p, uint16_t *sw) {
+  f->session_close_cmds++;
+  if (f->sessions[k].state != 2) {
+    *sw = 0x6985;
+    return 0;
+  }
+  memset(&f->sessions[k], 0, sizeof(f->sessions[k]));
+  return session_extra(f, p);
+}
+
+static size_t session_command(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw) {
+  uint8_t cmd[300];
+  const uint8_t *sid;
+  size_t cn;
+  size_t i;
+  unsigned k;
+
+  if (is_write_userid(c, len)) return userid_write(f, c, sw);
+  if (is_create_session(c, len)) return session_create(f, c, p, sw);
+  f->session_cmds++;
+  if (!session_unwrap(c, len, &sid, cmd, &cn)) {
+    *sw = 0x6A80; /* this model's choice */
+    return 0;
+  }
+  k = session_place(f, sid);
+  if (k == FAKE_SE050_SESSIONS) {
+    *sw = 0x6985;
+    return 0;
+  }
+  if (is_verify_userid(cmd, cn)) return session_verify(f, k, cmd, p, sw);
+  if (cn == 4 && !memcmp(cmd, session_close, 4)) return session_end(f, k, p, sw);
+  if (f->sessions[k].state != 2 || cmd[0] != 0x80 || cmd[1] == 0x41 || cmd[1] == 0x05 || is_create_session(cmd, cn)) {
+    *sw = 0x6985;
+    return 0;
+  }
+  /* a command of an open session: as outside one, but for whose rule holds */
+  f->session_run++;
+  f->session_user = f->sessions[k].user;
+  i = answer(f, cmd, cn, p, sw);
+  f->session_user = 0;
+  return i;
+}
+
 /* The answers to the five commands that look at objects. 0 if c is none
  * of them; otherwise the length of the answer's data in p, and *sw. */
 static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t *p, uint16_t *sw, bool *known) {
@@ -765,6 +1045,24 @@ static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_
       *sw = 0x6985; /* this model's choice: the sources do not say */
       return 0;
     }
+    if (userid_index(f, id) >= 0) {
+      /* A UserID of this model: identifier, type 0Ch ([P&T]
+       * kSE05x_SecObjTyp_UserID), an authentication object (02h), 2 + 4 + 2
+       * bytes of 0, the policy it was written with, origin external,
+       * version 1. Made up from the layout the part gave for a key pair. */
+      i = put_tlv(f, f->attr_tag ? f->attr_tag : 0x43, p, 28);
+      memcpy(p + i, c + 7, 4);
+      i += 4;
+      p[i++] = 0x0C;
+      p[i++] = 0x02;
+      memset(p + i, 0, 8);
+      i += 8;
+      memcpy(p + i, userid_policy + 2, 9);
+      i += 9;
+      p[i++] = 0x01;
+      memcpy(p + i, ((const uint8_t[]){0, 0, 0, 1}), 4);
+      return i + 4;
+    }
     if (key_index(f, id) >= 0) {
       /* A key pair of this model: identifier, type 29h, not an
        * authentication object, 2 + 4 + 2 bytes of 0, the policy set it was
@@ -805,6 +1103,9 @@ static size_t objects(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_
   }
   if (is_object_read(c, len)) return object_read(f, c, len, p, sw);
   if (key_kind(c, len)) return key_command(f, c, len, p, sw);
+  if (len >= 4 && c[0] == 0x80 &&
+      (is_write_userid(c, len) || is_create_session(c, len) || !memcmp(c, session_process_head, 4)))
+    return session_command(f, c, len, p, sw);
   *known = false;
   return 0;
 }
@@ -819,6 +1120,7 @@ static size_t answer(struct fake_se050 *f, const uint8_t *c, size_t len, uint8_t
              !memcmp(c + 5, aid, 16) && c[21] == 0x00) {
     f->scp_open = false; /* selecting ends the channel: this model's reading, TO BE CHECKED */
     f->scp_pending = false;
+    memset(f->sessions, 0, sizeof(f->sessions)); /* and the sessions (AN12413 3.6.5: on deselect) */
     memcpy(p, f->version, 7);
     i = 7;
   } else if (len == 5 && c[0] == 0x80 && c[1] == 0x04 && c[2] == 0x00 && c[3] == 0x20 && c[4] == 0x00) {

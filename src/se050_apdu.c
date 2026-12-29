@@ -290,8 +290,8 @@ static int done(struct se050_t1 *t, int r) {
  * once, in the clear and in the channel alike; a failure whose outcome is
  * unknown is SE050_T1_ERR_UNKNOWN, and in the channel closes it on this
  * side, as every transport failure does. The caller ends with done(). */
-static int send(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, bool once, size_t *data_len,
-                uint16_t *sw) {
+static int send_plain(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, bool once, size_t *data_len,
+                      uint16_t *sw) {
   uint8_t *rsp;
   size_t len;
   int r;
@@ -333,6 +333,31 @@ static int send(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, bool onc
 
 /* A command that only reads: the transport may send it again as the
  * protocol asks. */
+#ifdef SE050_UNVERIFIED
+const uint8_t se050_exchange_wraps_sessions = 1; /* se050_apdu_internal.h */
+#endif
+
+/* send_plain, and with SE050_UNVERIFIED, while a session is attached
+ * (se050_unverified.h, "Sessions"), the command wrapped for the session
+ * first. The wrapped copy may hold a UserID's value: it is zeroed. The
+ * default build has only the first line. */
+static int send(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, bool once, size_t *data_len, uint16_t *sw) {
+#ifdef SE050_UNVERIFIED
+  if (t && t->session) {
+    uint8_t wrapped[SE050_T1_INF_MAX];
+    size_t wrapped_len;
+    int r = se050_session_wrap(t->session, cmd, cmd_len, wrapped, sizeof(wrapped), &wrapped_len);
+
+    *sw = 0;
+    *data_len = 0;
+    if (r == SE050_T1_OK) r = send_plain(t, wrapped, wrapped_len, once, data_len, sw);
+    se050_t1_wipe(wrapped, sizeof(wrapped));
+    return r;
+  }
+#endif
+  return send_plain(t, cmd, cmd_len, once, data_len, sw);
+}
+
 static int exchange(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw) {
   return send(t, cmd, cmd_len, false, data_len, sw);
 }
@@ -402,7 +427,7 @@ int se050_select(struct se050_t1 *t, uint8_t *data, size_t cap, size_t *len, uin
 
   *len = 0;
   *sw = 0;
-  if (t && t->scp03) return SE050_T1_ERR_ARG; /* it would end the channel */
+  if (!t || t->scp03) return SE050_T1_ERR_ARG; /* no transport; or it would end the channel */
   r = exchange(t, se050_cmd_select, sizeof(se050_cmd_select), &n, sw);
   if (r != SE050_T1_OK) return done(t, r);
   if (n > cap) return done(t, SE050_T1_ERR_OVERFLOW);

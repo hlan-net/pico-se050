@@ -146,8 +146,9 @@ int se050_delete_object(struct se050_t1 *t, uint32_t id, uint16_t *sw);
  * AES key or an EC key a session was opened with), or SE050_USER_ANY:
  * "all other users" (AN12413, table 9), which is everyone who has no rule
  * of their own, and so everyone as long as no session is opened. Sessions
- * are not in this library yet; a rule for another user can be given now
- * so that the object need not be made anew when they are, and "a specific
+ * opened with a UserID are an unverified command for now
+ * (se050_unverified.h, "Sessions"); a rule for another user can be given
+ * so that the object need not be made anew when they are verified, and "a specific
  * user policy overrides the policy for all other users" (the same table).
  *
  * WHAT IS REFUSED HERE, with SE050_T1_ERR_ARG and nothing sent, because
@@ -158,7 +159,7 @@ int se050_delete_object(struct se050_t1 *t, uint32_t id, uint16_t *sw);
  *    Every set must hold exactly one rule for SE050_USER_ANY, and that
  *    rule must have SE050_ALLOW_DELETE. An object nobody can delete stays
  *    on the chip for good; one only a session's user can delete stays
- *    until this library can open sessions and that has run on a part.
+ *    until a session is opened, and sessions have not run on a part.
  *    The price: anyone on the bus can delete the object. They cannot use
  *    or read it beyond what the rules say.
  *  - REQUIRE_SM (secure messaging required), REQUIRE_PCR_VALUE and

@@ -45,8 +45,19 @@
  * the set and answers 6986 to what it does not allow. The list is written here again,
  * byte by byte, not taken from se050_apdu.c or se050_p256.c. DeleteAll
  * (80 04 00 2A) is on no list. A test that sends another command on
- * purpose sets any_apdu. An unverified command, when one joins, gets a
- * switch of its own.
+ * purpose sets any_apdu. An unverified command gets a switch of its own:
+ * the sessions of se050_unverified.h are on the list only while the test
+ * sets `sessions`, as an application gets them only by defining
+ * SE050_UNVERIFIED, written here again byte
+ * by byte: WriteUserID for an identifier from 00000001h to 7BFFFFFFh with
+ * a value of 4 to 16 bytes, ONLY WITH THE POLICY "all other users may
+ * delete" (11 09 08 00000000 00040000) and with no maximum of attempts;
+ * CreateSession for an identifier in the same range; and ProcessSessionCmd
+ * carrying VerifySessionUserID, CloseSession, or one of the commands above
+ * that may be sent, other than SELECT, the commands of the channel,
+ * WriteUserID, CreateSession and ProcessSessionCmd itself. The model keeps
+ * UserIDs and up to two sessions, and in a session applies the rule a
+ * policy set has for the session's UserID, if it has one.
  */
 #ifndef FAKE_SE050_H
 #define FAKE_SE050_H
@@ -61,6 +72,8 @@
 #define FAKE_SE050_LOG 64
 #define FAKE_SE050_OBJECTS 300
 #define FAKE_SE050_KEYS 8
+#define FAKE_SE050_USERIDS 4
+#define FAKE_SE050_SESSIONS 2
 
 struct fake_se050 {
   /* behaviour the test chooses */
@@ -135,6 +148,20 @@ struct fake_se050 {
   uint8_t secret_len;        /* if not 0: ECDH answers a secret of this many bytes, not 32 */
   uint8_t pub_first;         /* if not 0: the first byte of a public key ReadObject gives, not 04h */
   bool extra_data;           /* WriteECKey and DeleteSecureObject answer with a TLV before the status word */
+  /* Sessions opened with a UserID (se050_unverified.h). The model's
+   * choices where the sources say nothing are marked in fake_se050.c. */
+  bool session_on;           /* the test runs the sessions: their commands may be sent (see above) */
+  uint32_t userids[FAKE_SE050_USERIDS];          /* the UserIDs written, also among ids */
+  uint8_t userid_value[FAKE_SE050_USERIDS][16];  /* ... their values */
+  uint8_t userid_len[FAKE_SE050_USERIDS];
+  unsigned nuserids;
+  struct {
+    uint8_t id[8];
+    uint32_t user;
+    uint8_t state;           /* 0: free; 1: created, the value not shown yet; 2: open */
+  } sessions[FAKE_SE050_SESSIONS];
+  uint8_t session_id_len;    /* if not 0: CreateSession answers an identifier of this many bytes, not 8 */
+  bool session_extra_data;   /* VerifySessionUserID and CloseSession answer with a TLV before the status word */
   unsigned mute_after;       /* if not 0: after taking this many commands it goes mute */
   uint32_t hold_cmd_ms;      /* after an I-block, no block can be read before this many ms of delays */
   uint32_t hold_wtx_ms;      /* after a WTX answer, likewise: the chip's processing time */
@@ -186,6 +213,13 @@ struct fake_se050 {
   unsigned object_cmds, type_cmds, size_cmds, time_cmds; /* those commands taken */
   unsigned gen_cmds, sign_cmds, verify_cmds, ecdh_cmds, delete_cmds;
   unsigned policy_cmds;            /* WriteECKey with a policy set taken */
+  unsigned userid_cmds;            /* WriteUserID taken */
+  unsigned session_create_cmds;    /* CreateSession taken */
+  unsigned session_verify_cmds;    /* VerifySessionUserID taken */
+  unsigned session_close_cmds;     /* CloseSession taken */
+  unsigned session_cmds;           /* ProcessSessionCmd taken, whatever it carried */
+  unsigned session_run;            /* ... of them, commands run in an open session (not verify, not close) */
+  unsigned sessions_made;          /* counts up: the next session identifier is made from it */
   unsigned forbidden;              /* blocks written to it that are not on the list of allowed ones */
   uint8_t forbidden_pcb;           /* the PCB of the last of them */
   unsigned midchain_i_blocks;      /* I-blocks that arrived while a chained answer was unfinished */
@@ -202,6 +236,7 @@ struct fake_se050 {
   uint32_t ms;                     /* delays asked of the bus */
 
   /* internal */
+  uint32_t session_user;  /* while a command of an open session runs: its UserID; 0 outside */
   uint8_t ns, nr;
   uint8_t out[300];
   size_t out_len, out_pos;

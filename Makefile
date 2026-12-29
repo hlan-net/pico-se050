@@ -94,12 +94,17 @@ test-default: | $(BUILD)
 	sh test/check_default.sh --unverified $(BUILD)/default/*.o $(BUILD)/unverified_on.o
 
 # The run of examples/pico_verify, against the model, with sanitizers, from
-# the default library, as every image of it is built.
+# the default library, as every image of it but one is built, and then
+# with the unverified commands, as the image with VERIFY_SESSION is.
 test-verify: | $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) -Iexamples/pico_verify -o $(BUILD)/test_verify test/test_verify.c \
 	  examples/pico_verify/verify_run.c test/fake_se050.c $(LIB_SRC)
 	$(BUILD)/test_verify > $(BUILD)/test_verify.log || { cat $(BUILD)/test_verify.log; exit 1; }
 	@tail -n 1 $(BUILD)/test_verify.log
+	$(CC) $(CFLAGS) $(SAN) -DSE050_UNVERIFIED -Iexamples/pico_verify -o $(BUILD)/test_verify_unv test/test_verify.c \
+	  examples/pico_verify/verify_run.c test/fake_se050.c $(LIB_SRC) $(UNV_SRC)
+	$(BUILD)/test_verify_unv > $(BUILD)/test_verify_unv.log || { cat $(BUILD)/test_verify_unv.log; exit 1; }
+	@tail -n 1 $(BUILD)/test_verify_unv.log
 
 $(BUILD):
 	mkdir -p $@

@@ -83,7 +83,16 @@ bus.
    anyone is sent. Still to be run on a part: the command from its new
    place, and the other sets and cases
    ([#33](https://github.com/hlan-net/pico-se050/issues/33)).
-4. **PIN sessions**: not started. For 0.6.0.
+4. **PIN sessions**, for 0.6.0: written and tested against the model,
+   unverified, out of the default build (`src/se050_unverified.h`,
+   "Sessions"): a UserID, a session opened with it, and the commands in
+   the session, so that a key's policy can name the user. Not run on a
+   part. The UserID is written so that anyone may delete it, which keeps
+   the part safe and does not yet keep out someone on the bus
+   (`docs/se050.md`, "Sessions"). Next: a run on a part, then a UserID
+   that only its own session may delete, as a choice for each UserID: an
+   application starts with the first kind and writes the UserID again
+   as the second once the value has been in use for a while.
 5. **Command chaining**, for commands longer than one block (254 bytes).
    Not tied to a version: it is done when a command of the versions
    above needs it.

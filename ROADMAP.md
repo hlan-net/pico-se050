@@ -90,7 +90,9 @@ bus.
    part. The UserID is written so that anyone may delete it, which keeps
    the part safe and does not yet keep out someone on the bus
    (`docs/se050.md`, "Sessions"). Next: a run on a part, then a UserID
-   that only its own session may delete.
+   that only its own session may delete, as a choice for each UserID: an
+   application starts with the first kind and writes the UserID again
+   as the second once the value has been in use for a while.
 5. **Command chaining**, for commands longer than one block (254 bytes).
    Not tied to a version: it is done when a command of the versions
    above needs it.

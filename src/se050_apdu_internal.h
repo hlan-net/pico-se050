@@ -40,6 +40,21 @@ int se050_exchange_once(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, 
  * left in the buffer in the same way. */
 int se050_exchange_read(struct se050_t1 *t, const uint8_t *cmd, size_t cmd_len, size_t *data_len, uint16_t *sw);
 
+#ifdef SE050_UNVERIFIED
+/* UNVERIFIED (se050_unverified.c): cmd, a whole command as it is sent
+ * outside a session, as ProcessSessionCmd for session s, to out. Both
+ * exchanges above call it while t->session is set, before the Platform
+ * SCP03 channel wraps what is sent. SE050_T1_ERR_ARG for a command that is
+ * not the applet's (SELECT), or whose form or length it does not take. */
+struct se050_session;
+/* Defined in se050_apdu.c only when it too is built with SE050_UNVERIFIED:
+ * se050_session_open reads it, so that a build in which se050_apdu.c
+ * would send a session's commands outside the session does not link. */
+extern const uint8_t se050_exchange_wraps_sessions;
+int se050_session_wrap(const struct se050_session *s, const uint8_t *cmd, size_t cmd_len, uint8_t *out, size_t cap,
+                       size_t *out_len);
+#endif
+
 /* The TLV at buf[*pos] must have this tag: its value in *val and *val_len,
  * and *pos moves past it. Any of the three length forms (one byte, 81h and
  * one, 82h and two). SE050_ERR_FORMAT otherwise. */

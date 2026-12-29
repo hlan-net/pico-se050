@@ -13,9 +13,9 @@ other.
   that the chip agrees. Unverified commands are declared in
   `src/se050_unverified.h` and are left out of the build unless
   `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`). No
-  command sent in the clear is unverified now; paths of the transport and
-  the channel are. One verified command is still in that header:
-  `se050_p256_generate_with_policy`.
+  sessions opened with a UserID are unverified, and so are paths of the
+  transport and the channel. One verified command is still in that
+  header: `se050_p256_generate_with_policy`.
 
 A row is verified for the parts it names, not for every SE050. A report
 from another part, another applet version or another microcontroller is
@@ -73,10 +73,26 @@ open is in `docs/se050.md`, "Policies".
 |---|---|---|---|---|---|
 | `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | verified | SE050E2, 7.2.0 | Unreleased | 2026-12-29, #29, `docs/se050.md`, "Policies"; one set only: all other users may agree on a key, read and delete. ReadAttributes gave the set back, and signing was refused. Any other rule or set, a named user and an identifier in use not tried |
 
+## Sessions opened with a UserID
+
+Declared in `src/se050_unverified.h` and built only with
+`SE050_UNVERIFIED`. **None has run on a part.** `docs/se050.md`,
+"Sessions", has the bytes, what could stay on a chip for good and what
+the library does about it, and what is to be checked.
+`examples/pico_verify` built with `-DVERIFY_SESSION=ON` runs them.
+
+| Function | Changes the chip | Level | Part, applet | Since | Seen |
+|---|---|---|---|---|---|
+| `se050_userid_create` | **yes**: writes a UserID, always with the policy "all other users may delete" | unverified | | Unreleased | |
+| `se050_session_open` | opens a session: CreateSession, then VerifySessionUserID in it | unverified | | Unreleased | |
+| `se050_session_close` | closes the session | unverified | | Unreleased | |
+| The other commands in a session (ProcessSessionCmd) | as the command | unverified | | Unreleased | |
+
 A sensible order on another part: the ones that only read first; then
 generate, public key, sign, verify, ECDH and delete, with one identifier
 of your own, checking with `se050_check_object_exists` before and after;
-and only then a pair with a policy set, which builds on all of them.
+then a pair with a policy set, which builds on all of them; and only
+then a session, which builds on that.
 
 ## Platform SCP03
 
@@ -111,11 +127,15 @@ with the output. `examples/pico_verify` does that for the commands of
 "More reads, and the P-256 key commands" and "A key pair with a policy set" on a
 Pico and prints the report to paste: the commands that only read by default, the key commands when
 built with `-DVERIFY_KEYS=ON` (that image generates a key pair, uses it
-and deletes it again; read the top of its `main.c` first), and a pair
-with a policy set when built with `-DVERIFY_POLICY=ON`, which also
-builds in the command of `src/se050_unverified.h`. The release's files include the three
-images, `pico_se050_verify`, `pico_se050_verify_keys` and
-`pico_se050_verify_policy`. A pull request then
+and deletes it again; read the top of its `main.c` first), a pair
+with a policy set when built with `-DVERIFY_POLICY=ON`, and a UserID, a
+session and a pair only the session may use when built with
+`-DVERIFY_SESSION=ON`; the last two also
+build in the commands of `src/se050_unverified.h`. The release's files include the
+images `pico_se050_verify`, `pico_se050_verify_keys`,
+`pico_se050_verify_policy` and `pico_se050_verify_session`, and
+`pico_se050_verify_cleanup`, which deletes what a run that stopped
+early left. A pull request then
 records what the chip answered in `docs/se050.md`, changes the row here
 to verified with the part, applet version and date, and, once every
 function of a group is verified, moves its declarations from

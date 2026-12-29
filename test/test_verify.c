@@ -149,6 +149,63 @@ int main(void) {
   check("policy: generate is lost on its way: the run stops, sent once, nothing else",
         r != 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && has("may or may not have run") && has("not sent again") &&
             fake.forbidden == 0);
+
+  /* with a session */
+  start_unverified();
+  r = verify_run(&t, VERIFY_SESSION, collect);
+  check("session: the run goes to the end", r == 0 && has("ran to the end"));
+  check("session: one UserID written, one pair generated with a set, one session opened and closed",
+        fake.userid_cmds == 1 && fake.policy_cmds == 1 && fake.session_create_cmds == 1 && fake.session_verify_cmds == 1 &&
+            fake.session_close_cmds == 1);
+  check("session: ECDH refused before and after the session, and done once in it",
+        fake.ecdh_cmds == 3 && has("outside a session: ECDH (only the UserID's rule allows it): -") &&
+            has("after the session: ECDH: -") && !has("THE CHIP AGREED") && !has("THE CHIP SIGNED"));
+  check("session: deleting was refused in the session and done outside it, for both objects",
+        fake.delete_cmds == 3 && has("refused, as expected") && !has("held in the session too") && !has("STILL ON THE CHIP"));
+  check("session: the report has the UserID's command, its attributes and the pair's policy set",
+        has("80 41 07 00 1b 11 09 08 00 00 00 00 00 04 00 00 41 04 7b 5e 05 01 42 08 70 69 63 6f 2d 70 69 6e") &&
+            has("type 0c, authentication indicator 02") &&
+            has("delete; the UserID: key agreement, read): 08 00 00 00 00 00 04 00 00 08 7b 5e 05 01 04 20 00 00"));
+  check("session: the chip holds what it held before, and no session", fake.nids == 4 && fake.nkeys == 0 && fake.nuserids == 0 &&
+                                                                        fake.sessions[0].state == 0);
+  check("session: nothing outside the list of what may reach the chip", fake.forbidden == 0 && fake.unknown_apdus == 0);
+  fputs(report, stdout);
+
+  start_unverified();
+  fake.ids[fake.nids++] = VERIFY_PIN_ID;
+  r = verify_run(&t, VERIFY_SESSION, collect);
+  check("session: an object under the UserID's identifier already: nothing written, nothing deleted",
+        r != 0 && fake.userid_cmds == 0 && fake.policy_cmds == 0 && fake.delete_cmds == 0 && fake.nids == 5 && has("there already"));
+
+  start_unverified();
+  fake.mute_before = 5; /* SELECT, two CheckObjectExists and GetFreeMemory go first: the fifth command is WriteUserID */
+  r = verify_run(&t, VERIFY_SESSION, collect);
+  check("session: WriteUserID is lost on its way: the run stops, sent once, nothing else",
+        r != 0 && fake.userid_cmds == 0 && fake.policy_cmds == 0 && has("may or may not have run") && has("not sent again") &&
+            fake.forbidden == 0);
+
+  start_unverified();
+  fake.nkeys = FAKE_SE050_KEYS; /* no room for the pair: the UserID is deleted again */
+  r = verify_run(&t, VERIFY_SESSION, collect);
+  check("session: the pair is refused: no session is opened, the UserID is deleted, the run says it did not go as meant",
+        r != 0 && fake.userid_cmds == 1 && fake.session_create_cmds == 0 && fake.nuserids == 0 && fake.nids == 4 &&
+            fake.forbidden == 0);
+
+  start_unverified();
+  fake.session_id_len = 7; /* CreateSession's answer has another form: the run stops, and cleanup takes both away */
+  r = verify_run(&t, VERIFY_SESSION, collect);
+  check("session: the session does not open and the run stops with both objects on the chip",
+        r != 0 && fake.nuserids == 1 && fake.nkeys == 1 && has("VERIFY_CLEANUP"));
+  fake_se050_power_cycle(&fake);
+  {
+    struct i2c_bus bus = fake_se050_bus(&fake);
+
+    se050_t1_init(&t, &bus, SE050_I2C_ADDR);
+    se050_set_buffer(&t, answer, sizeof(answer));
+  }
+  r = verify_run(&t, VERIFY_CLEANUP, collect);
+  check("cleanup: after a power cycle the pair and the UserID left behind are deleted, and nothing else",
+        r == 0 && fake.nuserids == 0 && fake.nkeys == 0 && fake.nids == 4 && fake.forbidden == 0);
 #endif
 
   /* the object is there already: nothing is touched */

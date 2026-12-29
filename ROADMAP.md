@@ -81,7 +81,14 @@ bus.
    with one policy set (`docs/status.md`). Only a policy that leaves the
    key deletable by anyone is sent. Next: moving the command out of
    `src/se050_unverified.h`, into the default build.
-4. **PIN sessions**: not started. For 0.6.0.
+4. **PIN sessions**, for 0.6.0: written and tested against the model,
+   unverified, out of the default build (`src/se050_unverified.h`,
+   "Sessions"): a UserID, a session opened with it, and the commands in
+   the session, so that a key's policy can name the user. Not run on a
+   part. The UserID is written so that anyone may delete it, which keeps
+   the part safe and does not yet keep out someone on the bus
+   (`docs/se050.md`, "Sessions"). Next: a run on a part, then a UserID
+   that only its own session may delete.
 5. **Command chaining**, for commands longer than one block (254 bytes).
    Not tied to a version: it is done when a command of the versions
    above needs it.

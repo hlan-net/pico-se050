@@ -37,14 +37,15 @@ seen on a part and what has not.
 | `port/pico/i2c_bus_pico.h`, `.c` | The bus on an RP2040 or RP2350 with the Pico SDK: either controller, any pins, every transfer with a timeout. |
 | `port/linux/i2c_bus_linux.h`, `.c` | The bus on Linux, over the kernel's i2c-dev (`/dev/i2c-N`). Tested against the model; **not run on a part yet**. |
 | `examples/linux_info` | `se050_info`, a command-line program that runs eight read-only commands once on a Linux I2C bus and prints the answers. |
-| `examples/pico_verify` | Runs ReadObject, ReadType, ReadSize and GetTimestamp on a part and prints a report for the "Ran on a part" issue form. Reads only by default; with `-DVERIFY_KEYS=ON` it generates, uses and deletes a key pair, and with `-DVERIFY_POLICY=ON` one with a policy set (that image alone is built with `PICO_SE050_UNVERIFIED`); both change the chip. |
+| `examples/pico_verify` | Runs ReadObject, ReadType, ReadSize and GetTimestamp on a part and prints a report for the "Ran on a part" issue form. Reads only by default; with `-DVERIFY_KEYS=ON` it generates, uses and deletes a key pair, with `-DVERIFY_POLICY=ON` one with a policy set, and with `-DVERIFY_SESSION=ON` it writes a UserID (a PIN), opens a session with it and tries a key pair that only the session may use (those two images are built with `PICO_SE050_UNVERIFIED`); all three change the chip, and delete what they made. `-DVERIFY_CLEANUP=ON` deletes what a run that stopped early left. |
 | `test/fake_se050.h`, `.c` | The model of the chip. It also checks every block written to it against the list of blocks that may reach a real part. |
 | `docs/se050.md` | The chip, the protocol and every command, with the source of each byte. |
 | `docs/status.md` | Every function that reaches the chip, and whether it is verified (run on a part) or unverified (the model only). |
 
 Not here (yet): keys other than EC P-256, a policy that does not leave
-the object deletable by anyone, applet sessions, changing the SCP03 keys
-(PUT KEY), commands longer than one block (254 bytes). New commands join
+the object deletable by anyone, sessions other than those opened with a
+UserID (which are unverified: `docs/se050.md`, "Sessions"), changing the
+SCP03 keys (PUT KEY), commands longer than one block (254 bytes). New commands join
 unverified, tested against the model only and left out of the default
 build, until they have run on a part: see `docs/status.md` and `CONTRIBUTING.md`.
 

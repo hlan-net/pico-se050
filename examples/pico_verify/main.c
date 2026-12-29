@@ -23,8 +23,8 @@
  * holds. Generating and deleting use up write cycles of the chip's flash:
  * do not run it in a loop. If a run stops between generating and
  * deleting, the pair stays on the chip and later runs will not touch it;
- * an image built with -DVERIFY_CLEANUP=ON deletes object VERIFY_KEY_ID,
- * and nothing else, if it is there.
+ * an image built with -DVERIFY_CLEANUP=ON deletes object VERIFY_KEY_ID
+ * (and VERIFY_PIN_ID, below), and nothing else, if it is there.
  *
  * Built with -DVERIFY_POLICY=ON it CHANGES THE CHIP too, in the same way
  * and under the same identifier: it generates a pair WITH A POLICY SET
@@ -35,6 +35,23 @@
  * takes only because it leaves the pair deletable. This image alone is
  * built with SE050_UNVERIFIED. Run the image with
  * VERIFY_KEYS first: this one builds on the commands that one shows.
+ *
+ * Built with -DVERIFY_SESSION=ON it CHANGES THE CHIP in one more way, and
+ * runs commands NO PART HAS ANSWERED YET (se050_unverified.h, "Sessions"):
+ * it writes a UserID (a PIN; the value "pico-pin", which guards nothing)
+ * as object VERIFY_PIN_ID (7B5E0501h) with the policy "all other users may
+ * delete", generates a pair as VERIFY_KEY_ID whose policy set lets all
+ * other users delete it and only the UserID agree on a key and read the
+ * public key, tries ECDH outside a session, which must be refused, opens
+ * a session with the UserID, reads the public key, runs ECDH, tries to
+ * sign and to delete in it, closes the session, and deletes the pair and
+ * the UserID from outside a session. It touches nothing if either object
+ * exists. Neither object can end up undeletable by what the library
+ * sends: both are written with "all other users may delete", the UserID
+ * has no maximum of attempts, and a session is gone with the power. If a
+ * run stops early, power the board off and on and run an image built with
+ * -DVERIFY_CLEANUP=ON, which deletes the two objects and nothing else.
+ * Run the images with VERIFY_KEYS and VERIFY_POLICY first.
  *
  * The report leaves out what names the part (the unique identifier, the
  * contents of the objects NXP provisioned) unless built with

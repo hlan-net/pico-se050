@@ -2,7 +2,8 @@
 /*
  * Fuzzing: the chip (or whatever sits on the bus in its place) answers
  * every read with bytes taken from the fuzzer's input, and every command
- * of se050_apdu.h and se050_p256.h is run against it. Whatever comes back,
+ * of se050_apdu.h and se050_p256.h, and a session of se050_unverified.h,
+ * is run against it. Whatever comes back,
  * the library must not read or write out of bounds, hang or crash. Then the same through a
  * Platform SCP03 opening and, should it get that far, the channel. Also
  * feeds the input to se050_parse_attributes and to se050_scp03_unwrap
@@ -19,6 +20,9 @@
 #include "se050_apdu.h"
 #include "se050_p256.h"
 #include "se050_scp03.h"
+#ifdef SE050_UNVERIFIED
+#include "se050_unverified.h"
+#endif
 
 struct feed {
   const uint8_t *p;
@@ -114,6 +118,25 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     se050_p256_ecdh(&t, 0x00C0FFEE, pub, secret, &sw);
     se050_delete_object(&t, 0x00C0FFEE, &sw);
   }
+#ifdef SE050_UNVERIFIED
+  {
+    /* a session: the answer to CreateSession is the fuzzer's, and so are
+     * the answers to the commands sent in it, if it gets that far */
+    static const uint8_t pin[6] = {'1', '2', '3', '4', '5', '6'};
+    static const struct se050_policy_rule rules[] = {{SE050_USER_ANY, SE050_ALLOW_DELETE}, {0x00C0FFE0, SE050_ALLOW_KA}};
+    struct se050_session s;
+    uint8_t pub[SE050_P256_PUBLIC_LEN] = {0x04, 9, 9}, secret[SE050_P256_SECRET_LEN];
+
+    se050_userid_create(&t, 0x00C0FFE0, pin, sizeof(pin), &sw);
+    se050_p256_generate_with_policy(&t, 0x00C0FFEE, rules, 2, &sw);
+    se050_session_open(&t, &s, 0x00C0FFE0, pin, sizeof(pin), &sw);
+    se050_p256_ecdh(&t, 0x00C0FFEE, pub, secret, &sw);
+    se050_get_random(&t, buf, 16, &sw);
+    se050_read_object(&t, 0x00C0FFEE, buf, sizeof(buf), &len, &sw);
+    se050_session_close(&t, &sw);
+    se050_session_forget(&t);
+  }
+#endif
   se050_t1_get_atr(&t, buf, sizeof(buf), &len);
 
   {

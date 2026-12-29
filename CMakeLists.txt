@@ -41,9 +41,9 @@ if(PICO_SE050_SCP03)
 else()
   target_compile_definitions(pico_se050 PUBLIC SE050_NO_SCP03)
 endif()
-# Commands that have not run on a part (se050_unverified.h). See
-# docs/status.md.
-option(PICO_SE050_UNVERIFIED "Build pico-se050 with the commands that have not run on a part" OFF)
+# The commands of se050_unverified.h, which are not in the default build.
+# See docs/status.md for the level of each.
+option(PICO_SE050_UNVERIFIED "Build pico-se050 with the commands of se050_unverified.h" OFF)
 if(PICO_SE050_UNVERIFIED)
   target_sources(pico_se050 PRIVATE src/se050_unverified.c)
   target_compile_definitions(pico_se050 PUBLIC SE050_UNVERIFIED)

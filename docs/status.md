@@ -12,9 +12,10 @@ other.
   as the code, so this shows that the code does what it intends, not
   that the chip agrees. Unverified commands are declared in
   `src/se050_unverified.h` and are left out of the build unless
-  `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`). One
-  command is unverified now, `se050_p256_generate_with_policy`; so are
-  paths of the transport and the channel.
+  `SE050_UNVERIFIED` is defined (CMake: `PICO_SE050_UNVERIFIED=ON`). No
+  command sent in the clear is unverified now; paths of the transport and
+  the channel are. One verified command is still in that header:
+  `se050_p256_generate_with_policy`.
 
 A row is verified for the parts it names, not for every SE050. A report
 from another part, another applet version or another microcontroller is
@@ -40,7 +41,10 @@ The first five are in `src/se050_apdu.h`, the others in
 `examples/pico_verify` of 0.4.0
 ([#23](https://github.com/hlan-net/pico-se050/issues/23)); they were then
 built only with `SE050_UNVERIFIED`, and moved into the default build
-afterwards with no change of logic.
+afterwards with no change of logic. From there they answered the same on
+the same part ([#27](https://github.com/hlan-net/pico-se050/issues/27),
+[#28](https://github.com/hlan-net/pico-se050/issues/28),
+[#29](https://github.com/hlan-net/pico-se050/issues/29)).
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
 |---|---|---|---|---|---|
@@ -56,14 +60,18 @@ afterwards with no change of logic.
 | `se050_p256_ecdh` | uses a key | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same; with the curve's base point |
 | `se050_delete_object` | **yes**: deletes an object | verified | SE050E2, 7.2.0 | 0.4.0 | 2026-12-28, same |
 
-## Unverified commands
+## A key pair with a policy set
 
-In `src/se050_unverified.h`, built only with `SE050_UNVERIFIED`. What to
-look for on a part is in `docs/se050.md`, "Policies".
+Declared in `src/se050_unverified.h` and built only with
+`SE050_UNVERIFIED`. The command is verified, for one policy set: moving
+it to a header of the default build is a change of its own. It was run
+in the clear, with `examples/pico_verify` built with `-DVERIFY_POLICY=ON`
+([#29](https://github.com/hlan-net/pico-se050/issues/29)). What is still
+open is in `docs/se050.md`, "Policies".
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
 |---|---|---|---|---|---|
-| `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | unverified | | Unreleased | only sets that leave the pair deletable by anyone are sent; the policy's rules are from AN12413 for the SE050, not the SE050E |
+| `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | verified | SE050E2, 7.2.0 | Unreleased | 2026-12-29, #29, `docs/se050.md`, "Policies"; one set only: all other users may agree on a key, read and delete. ReadAttributes gave the set back, and signing was refused. Any other rule or set, a named user and an identifier in use not tried |
 
 A sensible order on another part: the ones that only read first; then
 generate, public key, sign, verify, ECDH and delete, with one identifier
@@ -100,12 +108,12 @@ leave them out.
 
 To verify a row: run it on your part and open a "Ran on a part" issue
 with the output. `examples/pico_verify` does that for the commands of
-"More reads, and the P-256 key commands" and "Unverified commands" on a
+"More reads, and the P-256 key commands" and "A key pair with a policy set" on a
 Pico and prints the report to paste: the commands that only read by default, the key commands when
 built with `-DVERIFY_KEYS=ON` (that image generates a key pair, uses it
 and deletes it again; read the top of its `main.c` first), and a pair
 with a policy set when built with `-DVERIFY_POLICY=ON`, which also
-builds in the unverified command. The release's files include the three
+builds in the command of `src/se050_unverified.h`. The release's files include the three
 images, `pico_se050_verify`, `pico_se050_verify_keys` and
 `pico_se050_verify_policy`. A pull request then
 records what the chip answered in `docs/se050.md`, changes the row here

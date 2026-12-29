@@ -7,7 +7,7 @@ CFLAGS  += -std=c11 -Wall -Wextra -Werror -Isrc -Itest
 SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 
 LIB_SRC  = src/se050_t1.c src/se050_apdu.c src/se050_aes.c src/se050_scp03.c src/se050_p256.c
-# Unverified commands (se050_unverified.h) are tested against the
+# The commands of se050_unverified.h are tested against the
 # model like the rest; an application gets them only by asking.
 UNV_SRC  = src/se050_unverified.c
 TEST_SRC = test/test_se050.c test/fake_se050.c
@@ -93,8 +93,8 @@ test-default: | $(BUILD)
 	sh test/check_default.sh --unverified $(BUILD)/default/*.o $(BUILD)/unverified_on.o
 
 # The run of examples/pico_verify, against the model, with sanitizers: as
-# built from the default library, and with the unverified commands, which
-# VERIFY_POLICY needs.
+# built from the default library, and with the commands of
+# se050_unverified.h, which VERIFY_POLICY needs.
 test-verify: | $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) -Iexamples/pico_verify -o $(BUILD)/test_verify_default test/test_verify.c \
 	  examples/pico_verify/verify_run.c test/fake_se050.c $(LIB_SRC)

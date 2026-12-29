@@ -4,9 +4,9 @@
  * on request, the key commands (se050_p256.h) on an SE050 on I2C1 and
  * prints a report on USB serial, for the "Ran on a part" issue form. A run
  * of this verified them on an SE050E2 (docs/status.md); a run on another
- * part adds that part. With VERIFY_POLICY it runs the unverified command of
- * se050_unverified.h, which has not run on a part: a run of that is what
- * turns its row from unverified to verified.
+ * part adds that part. With VERIFY_POLICY it runs the command of
+ * se050_unverified.h, which a run of this verified on an SE050E2 too, with
+ * the one policy set below.
  *
  * By default it only reads: GetTimestamp, the unique identifier, and
  * ReadType, ReadSize and ReadObject of the first objects ReadIDList
@@ -30,8 +30,8 @@
  * and under the same identifier: it generates a pair WITH A POLICY SET
  * (all other users may agree on a key, read the public key and delete the
  * pair; nothing else), prints the object's attributes, reads the public
- * key, runs ECDH, tries to sign, which the set does not allow and the
- * chip should refuse, and deletes the pair. The set is one the library
+ * key, runs ECDH, tries to sign, which the set does not allow and an
+ * SE050E2 refused with 6986, and deletes the pair. The set is one the library
  * takes only because it leaves the pair deletable. This image alone is
  * built with SE050_UNVERIFIED. Run the image with
  * VERIFY_KEYS first: this one builds on the commands that one shows.

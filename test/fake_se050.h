@@ -40,7 +40,7 @@
  * an identifier from 00000001h to 7BFFFFFFh, and ECDSASign, ECDSAVerify
  * and ECDH with the bytes of se050_p256.h. The list is written here again,
  * byte by byte, not taken from se050_apdu.c or se050_p256.c. DeleteAll
- * (80 04 00 2A) is on no list. The unverified command of
+ * (80 04 00 2A) is on no list. The command of
  * se050_unverified.h, WriteECKey generating a pair with a policy set, is on
  * the list only while the test sets `unverified`, as an application gets it
  * only by defining SE050_UNVERIFIED; and then only with a set in which all
@@ -111,7 +111,7 @@ struct fake_se050 {
    * answers is written from the same sources as the code, and its choices
    * where they say nothing are marked in fake_se050.c. */
   bool key_cmds;             /* the test runs the key commands: they may be sent (see above) */
-  bool unverified;           /* the test runs the unverified command: it may be sent (see above) */
+  bool unverified;           /* the test runs the command of se050_unverified.h: it may be sent (see above) */
   uint32_t obj_id;           /* one object with contents, if obj_data is set: it must be among ids */
   const uint8_t *obj_data;   /* ... what ReadObject answers for it */
   size_t obj_len;            /* ... and its length, which ReadSize answers */

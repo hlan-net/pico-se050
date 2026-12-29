@@ -76,10 +76,11 @@ bus.
    as unverified commands in 0.4.0, run on an SE050E2 on 2026-12-28
    (`docs/status.md`), and since in the default build
    (`src/se050_p256.h`).
-3. **Policies**, and generating an EC P-256 key with one: written and
-   tested against the model, as unverified commands, for 0.5.0. Only a
-   policy that leaves the key deletable by anyone is sent. Next: a run
-   on a part (`examples/pico_verify` with `-DVERIFY_POLICY=ON`).
+3. **Policies**, and generating an EC P-256 key with one, for 0.5.0:
+   written, tested against the model, and run on an SE050E2 on 2026-12-29
+   with one policy set (`docs/status.md`). Only a policy that leaves the
+   key deletable by anyone is sent. Next: moving the command out of
+   `src/se050_unverified.h`, into the default build.
 4. **PIN sessions**: not started. For 0.6.0.
 5. **Command chaining**, for commands longer than one block (254 bytes).
    Not tied to a version: it is done when a command of the versions

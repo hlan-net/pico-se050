@@ -44,7 +44,8 @@ built only with `SE050_UNVERIFIED`, and moved into the default build
 afterwards with no change of logic. From there they answered the same on
 the same part ([#27](https://github.com/hlan-net/pico-se050/issues/27),
 [#28](https://github.com/hlan-net/pico-se050/issues/28),
-[#29](https://github.com/hlan-net/pico-se050/issues/29)).
+[#29](https://github.com/hlan-net/pico-se050/issues/29)), and again
+at 0.5.0 ([#36](https://github.com/hlan-net/pico-se050/issues/36)).
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
 |---|---|---|---|---|---|
@@ -67,12 +68,13 @@ It was run in the clear, with `examples/pico_verify` built with
 `-DVERIFY_POLICY=ON`
 ([#29](https://github.com/hlan-net/pico-se050/issues/29)). At that
 time it was built only with `SE050_UNVERIFIED`. It has since moved into
-the default build with no change of logic, and has not run on a part from
-there yet. What is still open is in `docs/se050.md`, "Policies".
+the default build with no change of logic, and answered the same from
+there on the same part, at 0.5.0
+([#36](https://github.com/hlan-net/pico-se050/issues/36)). What is still open is in `docs/se050.md`, "Policies".
 
 | Function | Changes the chip | Level | Part, applet | Since | Seen |
 |---|---|---|---|---|---|
-| `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | verified | SE050E2, 7.2.0 | 0.5.0 | 2026-12-29, #29, `docs/se050.md`, "Policies"; one set only: all other users may agree on a key, read and delete. ReadAttributes gave the set back, and signing was refused. Any other rule or set, a named user and an identifier in use not tried |
+| `se050_p256_generate_with_policy` | **yes**: creates a key pair with a policy set, which stays with it | verified | SE050E2, 7.2.0 | 0.5.0 | 2026-12-29, #29, and from the default build #36, `docs/se050.md`, "Policies"; one set only: all other users may agree on a key, read and delete. ReadAttributes gave the set back, and signing was refused. Any other rule or set, a named user and an identifier in use not tried |
 
 ## Sessions opened with a UserID
 

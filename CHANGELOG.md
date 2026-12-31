@@ -36,6 +36,11 @@ numbers follow [Semantic Versioning](https://semver.org/) as described in
 
 ### Changed
 
+- `docs/status.md`, `docs/se050.md`: `se050_p256_generate_with_policy`
+  and the key commands have run on an SE050E2 from the default build of
+  0.5.0, with the same answers as before
+  ([#36](https://github.com/hlan-net/pico-se050/issues/36)). The policy
+  command had not run from there when 0.5.0 was released.
 - `struct se050_t1` has one more member, `session`, which the default
   build never sets. `se050_scp03_open` is refused while it is set: the
   channel is opened before a session.

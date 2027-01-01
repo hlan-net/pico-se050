@@ -79,9 +79,9 @@ bus.
 3. **Policies**, and generating an EC P-256 key with one: released in
    0.5.0, in the default build (`src/se050_p256.h`). Run on an SE050E2
    on 2026-12-29 with one policy set (`docs/status.md`), before the
-   command moved there. Only a policy that leaves the key deletable by
-   anyone is sent. Still to be run on a part: the command from its new
-   place, and the other sets and cases
+   command moved there and again from there. Only a policy that leaves
+   the key deletable by anyone is sent. Still to be run on a part: the
+   other sets and cases
    ([#33](https://github.com/hlan-net/pico-se050/issues/33)).
 4. **PIN sessions**, for 0.6.0: written and tested against the model,
    unverified, out of the default build (`src/se050_unverified.h`,
